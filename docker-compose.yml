@@ -1,6 +1,8 @@
+# The image is built once by `web`; migrate and worker reuse it (building it in
+# all three races on the same tag: "image ... already exists").
 x-app: &app
-  build: .
   image: hackathon-jukebox:latest
+  pull_policy: never
   env_file: .env
   environment:
     DATABASE_URL: postgresql://jukebox:jukebox@postgres:5432/jukebox
@@ -57,6 +59,8 @@ services:
 
   web:
     <<: *app
+    build: .
+    pull_policy: build
     command: ["node_modules/.bin/tsx", "server.ts"]
     ports:
       - "3000:3000"
