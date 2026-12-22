@@ -23,6 +23,7 @@ export function AttendeeApp({ user }: { user: AppUser }) {
       router.refresh();
     },
     onMeChanged: () => location.reload(),
+    onLimitsChanged: () => api<{ limits: RateLimitStatus }>("/api/me").then((r) => r.ok && setLimits(r.data.limits)),
   });
 
   const message = useCallback((m: { kind: "ok" | "error"; text: string }) => setToast({ ...m, id: Date.now() }), []);

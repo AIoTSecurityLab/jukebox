@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import type { AppUser } from "@/lib/session";
-import type { EventConfig } from "@/lib/types";
+import type { EventConfig, Leaderboard } from "@/lib/types";
 import { Avatar } from "./Avatar";
 import { api } from "./format";
 import { Header } from "./Header";
@@ -97,7 +97,11 @@ export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNo
       {tab === "settings" && (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <SettingsForm onMessage={message} />
-          <SpotifyPanel onMessage={message} />
+          <div className="min-w-0 space-y-6">
+            <SpotifyPanel onMessage={message} />
+            <LeaderboardPanel leaderboard={state?.leaderboard ?? null} />
+            <ResetPanel onMessage={message} onDone={loadUsers} />
+          </div>
         </div>
       )}
 
@@ -339,6 +343,18 @@ function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
         />
         <span className="block text-xs text-zinc-500">Tracks whose title, artist or album contain any of these are hidden from search and can&apos;t be requested.</span>
       </label>
+      <label className="flex items-start gap-3">
+        <input
+          type="checkbox"
+          checked={cfg.hideAdminsFromLeaderboard}
+          onChange={(e) => setCfg({ ...cfg, hideAdminsFromLeaderboard: e.target.checked })}
+          className="mt-0.5 h-4 w-4 accent-amber-400"
+        />
+        <span>
+          <span className="block text-sm text-zinc-200">Hide admins from the leaderboard</span>
+          <span className="block text-xs text-zinc-500">Organizers&apos; community requests won&apos;t count toward &ldquo;Top DJs&rdquo; on the projector.</span>
+        </span>
+      </label>
       <button type="submit" disabled={saving} className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-300 disabled:opacity-50">
         {saving ? "Saving…" : "Save settings"}
       </button>
@@ -390,6 +406,89 @@ function SpotifyPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
           </a>
         </>
       )}
+    </section>
+  );
+}
+
+/** What the projector's "Top DJs" currently shows, so admins can check it before/after a reset. */
+function LeaderboardPanel({ leaderboard }: { leaderboard: Leaderboard | null }) {
+  const djs = leaderboard?.topDjs ?? [];
+  return (
+    <section className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+      <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Leaderboard</h2>
+      {djs.length === 0 ? (
+        <p className="text-sm text-zinc-500">No community songs have played since the last reset.</p>
+      ) : (
+        <ol className="space-y-2">
+          {djs.map((d, i) => (
+            <li key={d.userId} className="flex items-center gap-2 text-sm">
+              <span className="w-5 text-right font-mono text-xs text-zinc-500">{i + 1}</span>
+              <Avatar src={d.image} name={d.name} size={22} />
+              <span className="min-w-0 flex-1 truncate text-white">{d.name}</span>
+              <span className="font-mono text-xs text-zinc-400">
+                {d.plays} played · ▲{d.votes}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {leaderboard?.topTrack && (
+        <p className="truncate text-xs text-zinc-400">
+          Most loved: <span className="text-white">{leaderboard.topTrack.title}</span> · ▲{leaderboard.topTrack.votes}
+        </p>
+      )}
+    </section>
+  );
+}
+
+const RESETS = [
+  { target: "leaderboard", label: "Reset leaderboard", hint: "Top DJs and most-loved song start fresh. Play history is kept, so the replay cooldown still applies." },
+  { target: "rate_limits", label: "Reset request limits", hint: "Everyone gets their full request allowance back right away." },
+  { target: "track_counts", label: "Reset track counts", hint: "Sets every user's \u201cTracks\u201d count in the Users tab back to 0." },
+] as const;
+
+function ResetPanel({ onMessage, onDone }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void; onDone: () => void }) {
+  // Two-step confirm: first click arms the button for a few seconds.
+  const [armed, setArmed] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!armed) return;
+    const id = setTimeout(() => setArmed(null), 4000);
+    return () => clearTimeout(id);
+  }, [armed]);
+
+  async function reset(target: string) {
+    if (armed !== target) return setArmed(target);
+    setArmed(null);
+    setBusy(target);
+    const r = await api<{ error?: string; message?: string }>("/api/admin/reset", { method: "POST", body: JSON.stringify({ target }) });
+    setBusy(null);
+    onMessage(r.ok ? { kind: "ok", text: r.data.message ?? "Reset done" } : { kind: "error", text: r.data.error ?? "Reset failed" });
+    if (r.ok) onDone();
+  }
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+      <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Reset counters</h2>
+      {RESETS.map((r) => (
+        <div key={r.target} className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium text-zinc-200">{r.label}</p>
+            <p className="text-xs text-zinc-500">{r.hint}</p>
+          </div>
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => reset(r.target)}
+            className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+              armed === r.target ? "border-red-400 bg-red-500 text-white" : "border-red-400/30 text-red-300 hover:bg-red-500/10"
+            }`}
+          >
+            {busy === r.target ? "Resetting…" : armed === r.target ? "Click to confirm" : "Reset"}
+          </button>
+        </div>
+      ))}
     </section>
   );
 }

@@ -1,6 +1,7 @@
 import { env } from "./env";
 import { getEventConfig } from "./event-config";
 import { keys } from "./keys";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { getNowPlaying, getUpNext, popNext, publishState, setNowPlaying, setUpNext } from "./queue";
 import { redis } from "./redis";
@@ -95,9 +96,19 @@ async function logPlay(entry: QueueEntry) {
   await refreshLeaderboard().catch((err) => console.error("[playback] leaderboard refresh failed", err));
 }
 
-/** Recomputes tonight's top DJs and most-loved track (cached for the projector). */
+/**
+ * Recomputes tonight's top DJs and most-loved track (cached for the projector).
+ * Honors the admin's "hide organizers" switch and the last leaderboard reset.
+ */
 export async function refreshLeaderboard() {
-  const where = { eventId: env.eventId, source: "user", submittedById: { not: null } };
+  const cfg = await getEventConfig();
+  const where: Prisma.PlayHistoryWhereInput = {
+    eventId: env.eventId,
+    source: "user",
+    submittedById: { not: null },
+    ...(cfg.leaderboardResetAt ? { queuedAt: { gt: new Date(cfg.leaderboardResetAt) } } : {}),
+    ...(cfg.hideAdminsFromLeaderboard ? { submittedBy: { role: { not: "admin" } } } : {}),
+  };
   const groups = await prisma.playHistory.groupBy({
     by: ["submittedById"],
     where,

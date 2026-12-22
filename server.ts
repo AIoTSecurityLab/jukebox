@@ -121,6 +121,7 @@ async function main() {
       case "users":
         io.to("admins").emit("users:changed");
         if (msg.userId) io.to(`user:${msg.userId}`).emit("me:changed");
+        if (msg.all) io.emit("limits:changed");
         break;
     }
   });

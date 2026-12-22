@@ -7,6 +7,8 @@ interface Options {
   onKicked?: () => void;
   onMeChanged?: () => void;
   onUsersChanged?: () => void;
+  /** An admin reset request limits: re-read your own. */
+  onLimitsChanged?: () => void;
 }
 
 /** Live queue state over Socket.io. The server pushes a full snapshot on connect and on every change. */
@@ -27,6 +29,7 @@ export function useJukebox(opts: Options = {}) {
     socket.on("kicked", () => opts.onKicked?.());
     socket.on("me:changed", () => opts.onMeChanged?.());
     socket.on("users:changed", () => opts.onUsersChanged?.());
+    socket.on("limits:changed", () => opts.onLimitsChanged?.());
     return () => {
       socket.disconnect();
     };

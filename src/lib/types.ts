@@ -96,6 +96,9 @@ export interface EventConfig {
   skipVotePercent: number;
   fallbackPlaylist: string | null;
   blockedTerms: string[];
+  hideAdminsFromLeaderboard: boolean;
+  /** Epoch ms; the leaderboard only counts plays after this. */
+  leaderboardResetAt: number | null;
 }
 
 export interface RateLimitStatus {
@@ -111,4 +114,4 @@ export type BusMessage =
   | { type: "state"; state: JukeboxState }
   | { type: "now"; now: NowPlaying | null }
   | { type: "kick"; userId: string }
-  | { type: "users"; userId?: string };
+  | { type: "users"; userId?: string; all?: boolean };

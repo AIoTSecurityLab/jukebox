@@ -30,6 +30,8 @@ async function main() {
     skipVotePercent: 30,
     fallbackPlaylist: null,
     blockedTerms: [],
+    hideAdminsFromLeaderboard: false,
+    leaderboardResetAt: null,
   };
   const track = (n: number) => ({
     id: `track${n}xxxxxxxx`,

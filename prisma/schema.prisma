@@ -100,6 +100,8 @@ model Event {
   skipVotePercent    Int      @default(30) // % of online users needed to vote-skip (0 = off)
   fallbackPlaylist   String? // spotify:playlist:… played when the queue runs dry
   blockedTerms       String[] @default([]) // lowercase words blocked in title/artist/album
+  hideAdminsFromLeaderboard Boolean   @default(false) // keep organizers out of the top-DJ ranking
+  leaderboardResetAt        DateTime? // ranking only counts plays after this
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 

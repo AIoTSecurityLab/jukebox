@@ -1,4 +1,5 @@
 import { getEventConfig, updateEventConfig } from "@/lib/event-config";
+import { refreshLeaderboard } from "@/lib/playback";
 import { publishState } from "@/lib/queue";
 import { jsonError, requireAdmin } from "@/lib/session";
 
@@ -15,6 +16,7 @@ export async function PATCH(req: Request) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   try {
     const config = await updateEventConfig(body);
+    await refreshLeaderboard().catch((err) => console.error("[admin] leaderboard refresh failed", err));
     await publishState();
     return Response.json(config);
   } catch (err) {

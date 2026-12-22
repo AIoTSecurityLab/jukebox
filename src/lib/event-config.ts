@@ -17,6 +17,8 @@ export async function getEventConfig(eventId: string = env.eventId): Promise<Eve
     skipVotePercent: e.skipVotePercent,
     fallbackPlaylist: e.fallbackPlaylist,
     blockedTerms: e.blockedTerms,
+    hideAdminsFromLeaderboard: e.hideAdminsFromLeaderboard,
+    leaderboardResetAt: e.leaderboardResetAt?.getTime() ?? null,
   };
 }
 
@@ -48,7 +50,7 @@ const LIMITS = {
 
 /** Validates and applies a partial config update from the admin console. */
 export async function updateEventConfig(input: Record<string, unknown>): Promise<EventConfig> {
-  const data: Partial<Omit<EventConfig, "id">> = {};
+  const data: Partial<Omit<EventConfig, "id" | "leaderboardResetAt">> = {};
   for (const [field, [min, max]] of Object.entries(LIMITS) as [keyof typeof LIMITS, readonly [number, number]][]) {
     if (input[field] === undefined) continue;
     const n = Number(input[field]);
@@ -56,6 +58,7 @@ export async function updateEventConfig(input: Record<string, unknown>): Promise
     data[field] = n;
   }
   if (input.allowExplicit !== undefined) data.allowExplicit = Boolean(input.allowExplicit);
+  if (input.hideAdminsFromLeaderboard !== undefined) data.hideAdminsFromLeaderboard = Boolean(input.hideAdminsFromLeaderboard);
   if (input.name !== undefined) {
     const name = String(input.name).trim();
     if (!name || name.length > 80) throw new Error("name must be 1-80 characters");
