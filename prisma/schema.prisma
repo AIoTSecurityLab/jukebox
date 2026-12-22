@@ -1,0 +1,131 @@
+generator client {
+  provider = "prisma-client-js"
+  // debian-openssl-3.0.x is the engine used inside the Docker image (bookworm-slim).
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Better-Auth core models (user / session / account / verification)
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String    @id
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Jukebox fields
+  role            String  @default("user") // "admin" | "user"
+  isBanned        Boolean @default(false)
+  discordUsername String?
+  tracksSubmitted Int     @default(0)
+
+  sessions Session[]
+  accounts Account[]
+  plays    PlayHistory[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// ---------------------------------------------------------------------------
+// Jukebox models
+// ---------------------------------------------------------------------------
+
+/// Organizer-tunable settings for an event (X, N, T and guardrails).
+model Event {
+  id                 String   @id
+  name               String   @default("Hackathon Jukebox")
+  queueCap           Int      @default(50) // X: max active tracks across both queues
+  rateLimitCount     Int      @default(3) // N: adds allowed per window
+  rateLimitWindowSec Int      @default(600) // T: window length in seconds
+  maxDurationSec     Int      @default(480) // reject tracks longer than this
+  allowExplicit      Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  plays PlayHistory[]
+}
+
+/// Audit log of every track the worker hands to Spotify.
+model PlayHistory {
+  id            String   @id @default(cuid())
+  eventId       String
+  event         Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  entryId       String
+  trackUri      String
+  title         String
+  artist        String
+  source        String // "admin" | "user"
+  votes         Int      @default(0)
+  submittedById String?
+  submittedBy   User?    @relation(fields: [submittedById], references: [id], onDelete: SetNull)
+  queuedAt      DateTime @default(now())
+
+  @@index([eventId, queuedAt])
+}
+
+/// OAuth tokens for the venue's Spotify host account (single row, id = "host").
+model SpotifyHost {
+  id                   String   @id
+  spotifyUserId        String
+  displayName          String?
+  refreshToken         String
+  scope                String?
+  connectedAt          DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+}

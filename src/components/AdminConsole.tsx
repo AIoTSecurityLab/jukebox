@@ -1,0 +1,357 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import type { AppUser } from "@/lib/session";
+import type { EventConfig } from "@/lib/types";
+import { Avatar } from "./Avatar";
+import { api } from "./format";
+import { Header } from "./Header";
+import { NowPlayingCard } from "./NowPlayingCard";
+import { QueueList } from "./QueueList";
+import { SearchPanel } from "./SearchPanel";
+import { Toast, type ToastMsg } from "./Toast";
+import { useJukebox } from "./useJukebox";
+
+interface AdminUserRow {
+  id: string;
+  name: string;
+  image: string | null;
+  discordUsername: string | null;
+  discordId: string | null;
+  role: string;
+  isBanned: boolean;
+  tracksSubmitted: number;
+  createdAt: string;
+}
+
+type Tab = "queue" | "users" | "settings";
+
+const SPOTIFY_NOTICES: Record<string, ToastMsg> = {
+  connected: { kind: "ok", text: "Spotify host account connected", id: 1 },
+  denied: { kind: "error", text: "Spotify authorization was cancelled", id: 1 },
+  invalid_state: { kind: "error", text: "Spotify authorization expired, try again", id: 1 },
+  error: { kind: "error", text: "Could not connect Spotify (check server logs)", id: 1 },
+};
+
+export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNotice?: string }) {
+  const [tab, setTab] = useState<Tab>(spotifyNotice ? "settings" : "queue");
+  const [toast, setToast] = useState<ToastMsg>(() => (spotifyNotice ? (SPOTIFY_NOTICES[spotifyNotice] ?? null) : null));
+  const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const message = useCallback((m: { kind: "ok" | "error"; text: string }) => setToast({ ...m, id: Date.now() }), []);
+  const clearToast = useCallback(() => setToast(null), []);
+
+  // Drop ?spotify=... after showing its toast so a reload doesn't repeat it.
+  useEffect(() => {
+    if (spotifyNotice) window.history.replaceState(null, "", "/admin");
+  }, [spotifyNotice]);
+
+  const loadUsers = useCallback(async () => {
+    const r = await api<{ users: AdminUserRow[] }>("/api/admin/users");
+    if (r.ok) setUsers(r.data.users);
+  }, []);
+
+  const { state, now, connected } = useJukebox({
+    onUsersChanged: loadUsers,
+    onMeChanged: () => location.reload(),
+  });
+
+  useEffect(() => {
+    api<{ users: AdminUserRow[] }>("/api/admin/users").then((r) => r.ok && setUsers(r.data.users));
+  }, []);
+
+  return (
+    <div className="mx-auto w-full max-w-5xl px-4 pb-24">
+      <Header user={user} title={`${state?.eventName ?? "Jukebox"} · Admin`} connected={connected} />
+
+      <div className="mb-6 flex gap-1 rounded-xl bg-white/5 p-1 text-sm">
+        {(
+          [
+            ["queue", "Queue & playback"],
+            ["users", `Users (${users.length})`],
+            ["settings", "Event settings"],
+          ] as [Tab, string][]
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`flex-1 rounded-lg px-3 py-2 font-medium transition ${tab === id ? "bg-white text-black" : "text-zinc-400 hover:text-white"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "queue" && (
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <div className="min-w-0 space-y-6">
+            <NowPlayingCard now={now} />
+            <PlayerControls onMessage={message} />
+            <SearchPanel isAdmin limits={null} onLimits={() => {}} onMessage={message} />
+          </div>
+          <div className="min-w-0">{state ? <QueueList state={state} meId={user.id} canRemove onError={(text) => message({ kind: "error", text })} /> : <p className="text-sm text-zinc-500">Connecting…</p>}</div>
+        </div>
+      )}
+
+      {tab === "users" && <UsersTable users={users} meId={user.id} onChanged={loadUsers} onMessage={message} />}
+
+      {tab === "settings" && (
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <SettingsForm onMessage={message} />
+          <SpotifyPanel onMessage={message} />
+        </div>
+      )}
+
+      <Toast msg={toast} onDone={clearToast} />
+    </div>
+  );
+}
+
+function PlayerControls({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
+  const [busy, setBusy] = useState(false);
+  async function act(action: "play" | "pause" | "skip") {
+    setBusy(true);
+    const r = await api<{ error?: string; note?: string; playing?: { title: string; artist: string } | null }>("/api/admin/player", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    setBusy(false);
+    if (!r.ok) onMessage({ kind: "error", text: r.data.error ?? "Player command failed" });
+    else if (action === "skip") onMessage({ kind: "ok", text: r.data.playing ? `Skipped → ${r.data.playing.title}` : (r.data.note ?? "Skipped") });
+  }
+  const btn = "flex-1 rounded-lg border border-white/10 px-3 py-2 text-sm font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50";
+  return (
+    <div className="flex gap-2">
+      <button type="button" className={btn} disabled={busy} onClick={() => act("play")}>
+        ▶ Resume
+      </button>
+      <button type="button" className={btn} disabled={busy} onClick={() => act("pause")}>
+        ❚❚ Pause
+      </button>
+      <button type="button" className={btn} disabled={busy} onClick={() => act("skip")}>
+        ⏭ Skip
+      </button>
+    </div>
+  );
+}
+
+function UsersTable({
+  users,
+  meId,
+  onChanged,
+  onMessage,
+}: {
+  users: AdminUserRow[];
+  meId: string;
+  onChanged: () => void;
+  onMessage: (m: { kind: "ok" | "error"; text: string }) => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function call(id: string, path: string, body: unknown, ok: string) {
+    setBusy(id);
+    const r = await api<{ error?: string }>(`/api/admin/users/${id}/${path}`, { method: "PATCH", body: JSON.stringify(body) });
+    setBusy(null);
+    onMessage(r.ok ? { kind: "ok", text: ok } : { kind: "error", text: r.data.error ?? "Update failed" });
+    onChanged();
+  }
+
+  const f = filter.toLowerCase();
+  const rows = users.filter((u) => !f || u.name.toLowerCase().includes(f) || u.discordUsername?.toLowerCase().includes(f) || u.discordId?.includes(f));
+
+  return (
+    <section className="space-y-3">
+      <input
+        type="search"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+        placeholder="Filter by name, username or Discord ID…"
+        className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
+      />
+      <div className="overflow-x-auto rounded-xl border border-white/10">
+        <table className="w-full text-left text-sm">
+          <thead className="bg-white/5 text-xs uppercase tracking-wider text-zinc-400">
+            <tr>
+              <th className="px-3 py-2 font-medium">User</th>
+              <th className="px-3 py-2 font-medium">Discord ID</th>
+              <th className="px-3 py-2 font-medium">Role</th>
+              <th className="px-3 py-2 text-right font-medium">Tracks</th>
+              <th className="px-3 py-2 text-right font-medium">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/5">
+            {rows.map((u) => (
+              <tr key={u.id} className={u.isBanned ? "opacity-50" : ""}>
+                <td className="px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <Avatar src={u.image} name={u.name} size={28} />
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-white">
+                        {u.name} {u.id === meId && <span className="text-xs text-zinc-500">(you)</span>}
+                      </p>
+                      {u.discordUsername && <p className="truncate text-xs text-zinc-500">@{u.discordUsername}</p>}
+                    </div>
+                  </div>
+                </td>
+                <td className="px-3 py-2 font-mono text-xs text-zinc-400">{u.discordId ?? "—"}</td>
+                <td className="px-3 py-2">
+                  {u.isBanned ? (
+                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-xs font-semibold text-red-300">banned</span>
+                  ) : (
+                    <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${u.role === "admin" ? "bg-fuchsia-500/15 text-fuchsia-300" : "bg-white/10 text-zinc-300"}`}>{u.role}</span>
+                  )}
+                </td>
+                <td className="px-3 py-2 text-right font-mono text-zinc-300">{u.tracksSubmitted}</td>
+                <td className="px-3 py-2">
+                  <div className="flex justify-end gap-2">
+                    {!u.isBanned &&
+                      (u.role === "admin" ? (
+                        <button type="button" disabled={busy === u.id} onClick={() => call(u.id, "role", { role: "user" }, `${u.name} is now a user`)} className="rounded-md border border-white/10 px-2 py-1 text-xs text-zinc-300 hover:bg-white/10 disabled:opacity-50">
+                          Demote
+                        </button>
+                      ) : (
+                        <button type="button" disabled={busy === u.id} onClick={() => call(u.id, "role", { role: "admin" }, `${u.name} is now an admin`)} className="rounded-md border border-fuchsia-400/30 px-2 py-1 text-xs text-fuchsia-300 hover:bg-fuchsia-500/10 disabled:opacity-50">
+                          Promote
+                        </button>
+                      ))}
+                    {u.id !== meId && u.role !== "admin" && (
+                      <button
+                        type="button"
+                        disabled={busy === u.id}
+                        onClick={() => call(u.id, "ban", { banned: !u.isBanned }, u.isBanned ? `${u.name} unbanned` : `${u.name} banned and their queued tracks removed`)}
+                        className={`rounded-md border px-2 py-1 text-xs disabled:opacity-50 ${u.isBanned ? "border-white/10 text-zinc-300 hover:bg-white/10" : "border-red-400/30 text-red-300 hover:bg-red-500/10"}`}
+                      >
+                        {u.isBanned ? "Unban" : "Ban"}
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={5} className="px-3 py-6 text-center text-zinc-500">
+                  No users match.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
+  const [cfg, setCfg] = useState<EventConfig | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api<EventConfig>("/api/admin/event").then((r) => r.ok && setCfg(r.data));
+  }, []);
+
+  if (!cfg) return <p className="text-sm text-zinc-500">Loading settings…</p>;
+
+  const num = (key: keyof EventConfig, label: string, hint: string, suffix?: string) => (
+    <label className="block space-y-1">
+      <span className="text-sm font-medium text-zinc-200">{label}</span>
+      <div className="flex items-center gap-2">
+        <input
+          type="number"
+          min={1}
+          value={cfg[key] as number}
+          onChange={(e) => setCfg({ ...cfg, [key]: Number(e.target.value) })}
+          className="w-32 rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-white focus:border-amber-400/60 focus:outline-none"
+        />
+        {suffix && <span className="text-xs text-zinc-500">{suffix}</span>}
+      </div>
+      <span className="block text-xs text-zinc-500">{hint}</span>
+    </label>
+  );
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    const r = await api<EventConfig & { error?: string }>("/api/admin/event", { method: "PATCH", body: JSON.stringify(cfg) });
+    setSaving(false);
+    if (r.ok) {
+      setCfg(r.data);
+      onMessage({ kind: "ok", text: "Settings saved" });
+    } else onMessage({ kind: "error", text: r.data.error ?? "Save failed" });
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-5 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+      <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Event rules</h2>
+      <label className="block space-y-1">
+        <span className="text-sm font-medium text-zinc-200">Event name</span>
+        <input
+          value={cfg.name}
+          onChange={(e) => setCfg({ ...cfg, name: e.target.value })}
+          className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-white focus:border-amber-400/60 focus:outline-none"
+        />
+      </label>
+      {num("queueCap", "Queue cap (X)", "Max tracks waiting across both queues. Admin picks bypass the cap.", "tracks")}
+      <div className="grid grid-cols-2 gap-4">
+        {num("rateLimitCount", "Adds per user (N)", "Requests allowed per window.")}
+        {num("rateLimitWindowSec", "Window (T)", "Sliding window length.", "seconds")}
+      </div>
+      {num("maxDurationSec", "Max track length", "Longer tracks are hidden from search.", "seconds")}
+      <label className="flex items-center gap-3">
+        <input type="checkbox" checked={cfg.allowExplicit} onChange={(e) => setCfg({ ...cfg, allowExplicit: e.target.checked })} className="h-4 w-4 accent-amber-400" />
+        <span className="text-sm text-zinc-200">Allow explicit tracks</span>
+      </label>
+      <button type="submit" disabled={saving} className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-300 disabled:opacity-50">
+        {saving ? "Saving…" : "Save settings"}
+      </button>
+    </form>
+  );
+}
+
+function SpotifyPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
+  const [status, setStatus] = useState<{ connected: boolean; displayName?: string } | null>(null);
+  const load = useCallback(() => {
+    api<{ connected: boolean; displayName?: string }>("/api/admin/spotify").then((r) => r.ok && setStatus(r.data));
+  }, []);
+  useEffect(load, [load]);
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+      <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Spotify host account</h2>
+      {status === null ? (
+        <p className="text-sm text-zinc-500">Checking…</p>
+      ) : status.connected ? (
+        <>
+          <p className="text-sm text-zinc-200">
+            Connected as <span className="font-semibold text-white">{status.displayName}</span>. The worker controls this account&apos;s active device.
+          </p>
+          <div className="flex gap-2">
+            <a href="/api/spotify/connect" className="rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-200 hover:bg-white/10">
+              Reconnect
+            </a>
+            <button
+              type="button"
+              onClick={async () => {
+                await api("/api/admin/spotify", { method: "DELETE" });
+                onMessage({ kind: "ok", text: "Spotify disconnected" });
+                load();
+              }}
+              className="rounded-lg border border-red-400/30 px-3 py-2 text-sm text-red-300 hover:bg-red-500/10"
+            >
+              Disconnect
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-zinc-400">
+            Connect the Spotify Premium account that plays audio at the venue. Keep Spotify open on that machine so there&apos;s an active device.
+          </p>
+          <a href="/api/spotify/connect" className="inline-block rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-300">
+            Connect Spotify
+          </a>
+        </>
+      )}
+    </section>
+  );
+}

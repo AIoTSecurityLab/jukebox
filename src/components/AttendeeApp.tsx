@@ -1,0 +1,56 @@
+"use client";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { authClient } from "@/lib/auth-client";
+import type { AppUser } from "@/lib/session";
+import type { RateLimitStatus } from "@/lib/types";
+import { api } from "./format";
+import { Header } from "./Header";
+import { NowPlayingCard } from "./NowPlayingCard";
+import { QueueList } from "./QueueList";
+import { SearchPanel } from "./SearchPanel";
+import { Toast, type ToastMsg } from "./Toast";
+import { useJukebox } from "./useJukebox";
+
+export function AttendeeApp({ user }: { user: AppUser }) {
+  const router = useRouter();
+  const [limits, setLimits] = useState<RateLimitStatus | null>(null);
+  const [toast, setToast] = useState<ToastMsg>(null);
+  const { state, now, connected } = useJukebox({
+    onKicked: async () => {
+      await authClient.signOut().catch(() => {});
+      router.replace("/?error=banned");
+      router.refresh();
+    },
+    onMeChanged: () => location.reload(),
+  });
+
+  const message = useCallback((m: { kind: "ok" | "error"; text: string }) => setToast({ ...m, id: Date.now() }), []);
+  const clearToast = useCallback(() => setToast(null), []);
+
+  useEffect(() => {
+    api<{ limits: RateLimitStatus }>("/api/me").then((r) => r.ok && setLimits(r.data.limits));
+  }, []);
+
+  // When a cooldown expires, refresh the window from the server.
+  useEffect(() => {
+    if (!limits?.nextSlotAt) return;
+    const id = setTimeout(
+      () => api<{ limits: RateLimitStatus }>("/api/me").then((r) => r.ok && setLimits(r.data.limits)),
+      Math.max(0, limits.nextSlotAt - Date.now()) + 250,
+    );
+    return () => clearTimeout(id);
+  }, [limits?.nextSlotAt]);
+
+  return (
+    <div className="mx-auto w-full max-w-2xl px-4 pb-24">
+      <Header user={user} title={state?.eventName ?? "Jukebox"} connected={connected} />
+      <div className="space-y-6">
+        <NowPlayingCard now={now} />
+        <SearchPanel isAdmin={user.role === "admin"} limits={limits} onLimits={setLimits} onMessage={message} />
+        {state ? <QueueList state={state} meId={user.id} onError={(text) => message({ kind: "error", text })} /> : <p className="text-sm text-zinc-500">Connecting…</p>}
+      </div>
+      <Toast msg={toast} onDone={clearToast} />
+    </div>
+  );
+}

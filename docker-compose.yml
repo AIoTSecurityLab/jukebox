@@ -1,0 +1,103 @@
+x-app: &app
+  build: .
+  image: hackathon-jukebox:latest
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://jukebox:jukebox@postgres:5432/jukebox
+    REDIS_URL: redis://redis:6379
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: jukebox
+      POSTGRES_PASSWORD: jukebox
+      POSTGRES_DB: jukebox
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>/docker.
+      - pgdata:/var/lib/postgresql
+    ports:
+      # Host port 5442 avoids clashing with a locally installed Postgres.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5442}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jukebox -d jukebox"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - default
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - default
+
+  migrate:
+    <<: *app
+    command: ["node_modules/.bin/prisma", "migrate", "deploy"]
+    restart: "no"
+    networks:
+      - default
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    command: ["node_modules/.bin/tsx", "server.ts"]
+    ports:
+      - "3000:3000"
+    networks:
+      - default
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.jukebox-web-https.rule=Host(`${JUKEBOX_HOST:-jukebox.aicyberhackathon.com}`)"
+      - "traefik.http.routers.jukebox-web-https.entrypoints=websecure"
+      - "traefik.http.routers.jukebox-web-https.tls=true"
+      - "traefik.http.routers.jukebox-web-https.tls.certresolver=cloudflare"
+      - "traefik.http.routers.jukebox-web-https.priority=1"
+      - "traefik.http.routers.jukebox-web-https.service=jukebox-web-svc"
+      - "traefik.http.services.jukebox-web-svc.loadBalancer.server.port=3000"
+      - "traefik.http.routers.jukebox-http.rule=Host(`${JUKEBOX_HOST:-jukebox.aicyberhackathon.com}`)"
+      - "traefik.http.routers.jukebox-http.entrypoints=web"
+      - "traefik.http.routers.jukebox-http.middlewares=http-to-https@file"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: ["node_modules/.bin/tsx", "worker/index.ts"]
+    networks:
+      - default
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+networks:
+  default:
+  proxy:
+    external: true
+
+volumes:
+  pgdata:
+  redisdata:

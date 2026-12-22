@@ -1,0 +1,42 @@
+{
+  "name": "jukebox",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env --clear-screen=false --ignore \"./src/**\" --ignore \"./.next/**\" server.ts",
+    "dev:worker": "tsx watch --env-file-if-exists=.env worker/index.ts",
+    "build": "prisma generate && next build",
+    "start": "cross-env NODE_ENV=production tsx --env-file-if-exists=.env server.ts",
+    "worker": "tsx --env-file-if-exists=.env worker/index.ts",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "lint": "eslint",
+    "typecheck": "next typegen && tsc --noEmit",
+    "postinstall": "prisma generate",
+    "selftest": "tsx --env-file-if-exists=.env scripts/selftest.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "better-auth": "^1.7.31",
+    "cross-env": "^10.1.0",
+    "ioredis": "^6.2.0",
+    "next": "16.5.3",
+    "prisma": "^6.19.3",
+    "qrcode.react": "^4.2.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
+    "tsx": "^4.23.16"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.3",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  }
+}

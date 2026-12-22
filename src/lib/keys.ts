@@ -1,0 +1,25 @@
+import { env } from "./env";
+
+/** Redis key layout. Everything queue-related is namespaced by event id. */
+export function keys(eventId: string = env.eventId) {
+  const p = `event:${eventId}`;
+  return {
+    adminQueue: `${p}:admin_queue`, // LIST  – strict FIFO organizer picks
+    userQueue: `${p}:user_queue`, // ZSET  – upvote-ranked community picks
+    track: (entryId: string) => `${p}:track:${entryId}`, // HASH
+    voters: (entryId: string) => `${p}:voters:${entryId}`, // SET of user ids
+    uris: `${p}:uris`, // SET   – track URIs currently queued (dedupe)
+    upNext: `${p}:up_next`, // STRING(JSON) – entry locked & handed to Spotify
+    nowPlaying: `${p}:now_playing`, // STRING(JSON) – latest player snapshot
+    current: `${p}:current`, // STRING(JSON) – jukebox entry we last started + when
+    transitionLock: `${p}:transition_lock`, // STRING – serializes track starts
+    rateLimit: (userId: string) => `rl:${eventId}:${userId}`, // ZSET of add timestamps
+  };
+}
+
+export const BUS_CHANNEL = "jukebox:bus";
+export const SEARCH_CACHE_PREFIX = "search:";
+export const TRACK_CACHE_PREFIX = "spotify:track:";
+export const CLIENT_TOKEN_KEY = "spotify:client_token";
+export const HOST_TOKEN_KEY = "spotify:host_token";
+export const HOST_REFRESH_LOCK = "spotify:host_token:lock";

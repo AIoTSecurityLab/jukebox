@@ -1,0 +1,172 @@
+/**
+ * Playback worker: the web queue drives the venue's Spotify player.
+ *
+ *  - Polls the host's player every few seconds (every 500ms near a transition).
+ *  - ~15s before the current track ends, pops the next entry (organizer picks
+ *    first, then most voted), locks it as "up next" so voting on it stops, and
+ *    appends it to Spotify's own queue. Spotify then moves to it by itself, so
+ *    the host's Crossfade setting works.
+ *  - When Spotify starts that track, it becomes Now Playing (with attribution).
+ *  - Fallback: if the track couldn't be queued on Spotify, or the player is
+ *    idle, the worker starts the next entry directly.
+ *  - Admin "Skip" uses Spotify "next" when up next is already queued there,
+ *    otherwise it starts the next web-queue track directly.
+ */
+import { publish } from "../src/lib/bus";
+import { getEventConfig } from "../src/lib/event-config";
+import { env } from "../src/lib/env";
+import { adoptUpNext, getCurrent, hasQueuedTrack, lockUpNext, pushUpNextToSpotify, startNextTrack, toNowPlaying } from "../src/lib/playback";
+import { prisma } from "../src/lib/prisma";
+import { getNowPlaying, getUpNext, publishState, setNowPlaying } from "../src/lib/queue";
+import { redis } from "../src/lib/redis";
+import { getCurrentlyPlaying, SpotifyError, type PlayerSnapshot } from "../src/lib/spotify";
+
+const POLL_MS = Number(process.env.WORKER_POLL_MS ?? 3000);
+const LOCK_MS = Number(process.env.WORKER_LOCK_MS ?? 15000);
+/** Start the next track when this little of the current one is left. */
+const END_MS = Number(process.env.WORKER_END_MS ?? 1500);
+/** Ignore stale player reads for this long after we start a track. */
+const SETTLE_MS = 5000;
+
+let running = true;
+let last: { uri: string; remainingMs: number } | null = null;
+let lastWarn = "";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function warnOnce(msg: string) {
+  if (msg !== lastWarn) console.warn(`[worker] ${msg}`);
+  lastWarn = msg;
+}
+
+async function tryStartNext(reason: string) {
+  try {
+    const started = await startNextTrack();
+    if (started) {
+      console.log(`[worker] (${reason})`);
+      lastWarn = "";
+    }
+    return started;
+  } catch (err) {
+    if (err instanceof SpotifyError && err.status === 404) {
+      warnOnce("No active Spotify device. Open Spotify on the venue machine (the track waits as up next).");
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function tick(): Promise<number> {
+  let player: PlayerSnapshot | null;
+  try {
+    player = await getCurrentlyPlaying();
+  } catch (err) {
+    if (err instanceof SpotifyError && err.status === 412) {
+      warnOnce("No Spotify host connected yet. An admin can connect one from /admin.");
+      if (await getNowPlaying()) {
+        await setNowPlaying(null);
+        await publish({ type: "now", now: null });
+      }
+      return 10_000;
+    }
+    throw err;
+  }
+
+  const current = await getCurrent();
+  const settling = !!current && Date.now() - current.startedAt < SETTLE_MS;
+  const remaining = player ? player.durationMs - player.progressMs : 0;
+  let upNext = await getUpNext();
+
+  // 1. Spotify reached the up-next track we queued (crossfade path).
+  if (player && upNext?.queuedOnSpotify && player.uri === upNext.uri) {
+    if (await adoptUpNext(player)) {
+      last = null;
+      return 1000;
+    }
+  }
+
+  // 2. Lock the next pick ~15s before the end and queue it on Spotify.
+  if (player && player.isPlaying && !settling && remaining <= LOCK_MS && !upNext) {
+    try {
+      await lockUpNext(); // broadcasts the locked state itself
+    } catch (err) {
+      if (err instanceof SpotifyError && err.status === 404) warnOnce("Could not queue on Spotify: no active device.");
+      else throw err;
+    }
+    upNext = await getUpNext();
+  } else if (upNext && !upNext.queuedOnSpotify && player?.isPlaying && remaining > END_MS) {
+    // Retry a queue push that failed earlier.
+    try {
+      await pushUpNextToSpotify();
+      upNext = await getUpNext();
+    } catch (err) {
+      if (!(err instanceof SpotifyError && err.status === 404)) throw err;
+    }
+  }
+
+  // 3. Direct-play fallback (Spotify doesn't have our track queued, or is idle).
+  if (!settling && (await hasQueuedTrack())) {
+    const spotifyHasIt = !!upNext?.queuedOnSpotify;
+    const idle = !player || (!player.isPlaying && player.progressMs === 0);
+    const endingNow = !spotifyHasIt && !!player && player.isPlaying && remaining <= END_MS;
+    const endedBetweenPolls =
+      !spotifyHasIt && !!player && !!last && last.remainingMs <= LOCK_MS && player.uri !== last.uri && player.uri !== current?.entry.uri;
+
+    const reason = idle ? "player idle" : endingNow ? "track ending" : endedBetweenPolls ? "track ended" : null;
+    if (reason && (await tryStartNext(reason))) {
+      last = null;
+      return 1000;
+    }
+  }
+
+  // Broadcast the player state, attributed to the jukebox entry if it's ours.
+  const previous = await getNowPlaying();
+  if (!(settling && player && current && player.uri !== current.entry.uri)) {
+    const entry = player && current && player.uri === current.entry.uri ? current.entry : null;
+    const now = player ? toNowPlaying(player, entry) : null;
+    await setNowPlaying(now);
+    if (previous?.uri !== now?.uri) await publishState();
+    else await publish({ type: "now", now });
+  }
+
+  last = player ? { uri: player.uri, remainingMs: remaining } : null;
+
+  if (player?.isPlaying && remaining <= LOCK_MS + POLL_MS) return remaining <= END_MS + 3000 ? 500 : 1000;
+  return POLL_MS;
+}
+
+async function main() {
+  await redis.connect().catch(() => {}); // lazyConnect; commands also auto-connect
+  await getEventConfig(); // make sure the event row exists
+  console.log(`[worker] started for event "${env.eventId}" (poll ${POLL_MS}ms, lock ${LOCK_MS}ms, end ${END_MS}ms)`);
+
+  while (running) {
+    let delay = POLL_MS;
+    try {
+      delay = await tick();
+    } catch (err) {
+      if (err instanceof SpotifyError && err.status === 429) {
+        delay = (err.retryAfterSec ?? 5) * 1000;
+        console.warn(`[worker] Spotify rate limited, backing off ${delay}ms`);
+      } else {
+        console.error("[worker] tick failed", err);
+        delay = 5000;
+      }
+    }
+    await sleep(delay);
+  }
+}
+
+async function shutdown() {
+  running = false;
+  await prisma.$disconnect();
+  redis.disconnect();
+  process.exit(0);
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
