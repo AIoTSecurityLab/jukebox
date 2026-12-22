@@ -7,10 +7,12 @@ import { redis } from "./redis";
 import type {
   EventConfig,
   JukeboxState,
+  Leaderboard,
   NowPlaying,
   QueueEntry,
   QueueSource,
   RateLimitStatus,
+  SkipVoteState,
   SpotifyTrackSummary,
 } from "./types";
 
@@ -22,7 +24,7 @@ export interface Submitter {
 
 export type AddResult =
   | { ok: true; entryId: string; target: QueueSource }
-  | { ok: false; reason: "duplicate" | "full" | "rate_limited"; retryAfterMs?: number };
+  | { ok: false; reason: "duplicate" | "full" | "rate_limited" | "user_full"; retryAfterMs?: number };
 
 /** Composite ZSET score: more votes sort first, then older entries (FIFO). */
 export function queueScore(votes: number, createdAtMs: number) {
@@ -65,6 +67,7 @@ export async function addTrack(opts: {
     k.rateLimit(submitter.id),
     k.uris,
     k.track(entryId),
+    k.userCounts,
     now,
     config.rateLimitWindowSec * 1000,
     config.rateLimitCount,
@@ -74,6 +77,8 @@ export async function addTrack(opts: {
     track.uri,
     bypassLimits ? "1" : "0",
     String(queueScore(0, now)),
+    config.maxQueuedPerUser,
+    submitter.id,
     ...Object.entries(fields).flat(),
   );
 
@@ -84,6 +89,7 @@ export async function addTrack(opts: {
       return { ok: false, reason: "rate_limited", retryAfterMs: Math.max(0, Number(res[1])) };
     case "duplicate":
     case "full":
+    case "user_full":
       return { ok: false, reason: res[0] };
     default:
       throw new Error(`Unexpected add result: ${res[0]}`);
@@ -133,7 +139,7 @@ function parseEntry(h: Record<string, string>, voters: string[] = []): QueueEntr
 /** Atomically takes the next entry: admin FIFO first, then highest-voted community pick. */
 export async function popNext(): Promise<QueueEntry | null> {
   const k = keys();
-  const res = await redis.jbPop(k.adminQueue, k.userQueue, k.uris, `event:${env.eventId}:`);
+  const res = await redis.jbPop(k.adminQueue, k.userQueue, k.uris, k.userCounts, `event:${env.eventId}:`);
   if (!res) return null;
   const [entryId, source, ...flat] = res;
   const h: Record<string, string> = {};
@@ -144,7 +150,40 @@ export async function popNext(): Promise<QueueEntry | null> {
 
 export async function removeEntry(entryId: string) {
   const k = keys();
-  return (await redis.jbRemove(k.adminQueue, k.userQueue, k.uris, `event:${env.eventId}:`, entryId)) > 0;
+  return (await redis.jbRemove(k.adminQueue, k.userQueue, k.uris, k.userCounts, `event:${env.eventId}:`, entryId)) > 0;
+}
+
+/** A user withdrawing their own request (only while it's still waiting). */
+export async function removeOwnEntry(entryId: string, userId: string): Promise<"removed" | "not_found" | "not_yours"> {
+  const owner = await redis.hget(keys().track(entryId), "submittedById");
+  if (!owner) return "not_found";
+  if (owner !== userId) return "not_yours";
+  return (await removeEntry(entryId)) ? "removed" : "not_found";
+}
+
+export type MoveAction = "promote" | "demote" | "up" | "down";
+
+/** Admin reordering: promote/demote between queues, or nudge an organizer pick. */
+export async function moveEntry(entryId: string, action: MoveAction): Promise<"ok" | "not_found" | "edge"> {
+  const k = keys();
+  return (await redis.jbMove(k.adminQueue, k.userQueue, k.track(entryId), entryId, action)) as "ok" | "not_found" | "edge";
+}
+
+/** Votes needed to skip: a share of the signed-in users who have the app open. */
+export async function skipVotesNeeded(config: EventConfig): Promise<number> {
+  const online = await redis.scard(keys().online);
+  return Math.max(1, Math.ceil((Math.max(online, 1) * config.skipVotePercent) / 100));
+}
+
+async function getSkipVotes(config: EventConfig, nowPlaying: NowPlaying | null): Promise<SkipVoteState | null> {
+  if (!config.skipVotePercent || !nowPlaying) return null;
+  const [voters, needed] = await Promise.all([redis.smembers(keys().skipVotes(nowPlaying.uri)), skipVotesNeeded(config)]);
+  return { uri: nowPlaying.uri, voters, needed };
+}
+
+export async function getLeaderboard(): Promise<Leaderboard | null> {
+  const raw = await redis.get(keys().leaderboard);
+  return raw ? (JSON.parse(raw) as Leaderboard) : null;
 }
 
 export async function getUpNext(): Promise<QueueEntry | null> {
@@ -170,12 +209,14 @@ export async function setNowPlaying(np: NowPlaying | null) {
 export async function getSnapshot(config?: EventConfig): Promise<JukeboxState> {
   const cfg = config ?? (await getEventConfig());
   const k = keys();
-  const [adminIds, userIds, upNext, nowPlaying] = await Promise.all([
+  const [adminIds, userIds, upNext, nowPlaying, leaderboard] = await Promise.all([
     redis.lrange(k.adminQueue, 0, -1),
     redis.zrange(k.userQueue, 0, -1),
     getUpNext(),
     getNowPlaying(),
+    getLeaderboard(),
   ]);
+  const skipVotes = await getSkipVotes(cfg, nowPlaying);
 
   const pipe = redis.pipeline();
   for (const id of adminIds) pipe.hgetall(k.track(id));
@@ -202,6 +243,8 @@ export async function getSnapshot(config?: EventConfig): Promise<JukeboxState> {
     nowPlaying,
     queueCap: cfg.queueCap,
     total: adminQueue.length + userQueue.length,
+    skipVotes,
+    leaderboard,
   };
 }
 

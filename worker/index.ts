@@ -13,6 +13,8 @@
  *    otherwise it starts the next web-queue track directly.
  *  - If Spotify moves to some other track while our up next is queued (stale
  *    or hand-queued items ahead of it), the worker skips forward to it.
+ *  - When the queue is empty and the organizer set a fallback playlist, it
+ *    plays that instead of letting Spotify autoplay pick random songs.
  */
 import { publish } from "../src/lib/bus";
 import { getEventConfig } from "../src/lib/event-config";
@@ -22,9 +24,12 @@ import {
   getCurrent,
   hasQueuedTrack,
   isSameTrack,
+  isSettling,
+  refreshLeaderboard,
   lockUpNext,
   retryUpNextPush,
   SETTLE_MS,
+  startFallback,
   startNextTrack,
   toNowPlaying,
 } from "../src/lib/playback";
@@ -32,6 +37,7 @@ import { prisma } from "../src/lib/prisma";
 import { getNowPlaying, getUpNext, publishState, setNowPlaying } from "../src/lib/queue";
 import { redis } from "../src/lib/redis";
 import { getCurrentlyPlaying, SpotifyError, type PlayerSnapshot } from "../src/lib/spotify";
+import type { EventConfig } from "../src/lib/types";
 
 const POLL_MS = Number(process.env.WORKER_POLL_MS ?? 3000);
 const LOCK_MS = Number(process.env.WORKER_LOCK_MS ?? 15000);
@@ -43,6 +49,13 @@ let last: { uri: string; remainingMs: number; progressMs: number } | null = null
 let lastWarn = "";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Event settings change rarely; don't hit PostgreSQL on every poll. */
+let configCache: { at: number; value: EventConfig } | null = null;
+async function config(): Promise<EventConfig> {
+  if (!configCache || Date.now() - configCache.at > 10_000) configCache = { at: Date.now(), value: await getEventConfig() };
+  return configCache.value;
+}
 
 function warnOnce(msg: string) {
   if (msg !== lastWarn) console.warn(`[worker] ${msg}`);
@@ -85,8 +98,11 @@ async function tick(): Promise<number> {
   const current = await getCurrent();
   let upNext = await getUpNext();
   const now = Date.now();
+  const cfg = await config();
   const settling =
-    (!!current && now - current.startedAt < SETTLE_MS) || (!!upNext?.skipSentAt && now - upNext.skipSentAt < SETTLE_MS);
+    (!!current && now - current.startedAt < SETTLE_MS) ||
+    (!!upNext?.skipSentAt && now - upNext.skipSentAt < SETTLE_MS) ||
+    (await isSettling());
   const remaining = player ? player.durationMs - player.progressMs : 0;
 
   // 1. Spotify reached the up-next track we queued (crossfade path).
@@ -152,11 +168,31 @@ async function tick(): Promise<number> {
     }
   }
 
+  // 4. Queue is empty: play the fallback playlist rather than Spotify autoplay.
+  if (cfg.fallbackPlaylist && !settling && player?.contextUri !== cfg.fallbackPlaylist && !(await hasQueuedTrack())) {
+    const idle = !player || (!player.isPlaying && player.progressMs === 0);
+    const endingNow = !!player && player.isPlaying && remaining <= END_MS;
+    const endedBetweenPolls = !!player && !!last && last.remainingMs <= LOCK_MS && player.uri !== last.uri;
+    if (idle || endingNow || endedBetweenPolls) {
+      try {
+        if (await startFallback(cfg.fallbackPlaylist)) {
+          last = null;
+          await publishState();
+          return 1000;
+        }
+      } catch (err) {
+        if (err instanceof SpotifyError && err.status === 404) warnOnce("No active Spotify device for the fallback playlist.");
+        else if (err instanceof SpotifyError && (err.status === 400 || err.status === 403)) warnOnce(`Fallback playlist failed: ${err.message}`);
+        else throw err;
+      }
+    }
+  }
+
   // Broadcast the player state, attributed to the jukebox entry if it's ours.
   const previous = await getNowPlaying();
   if (!(settling && player && current && !isSameTrack(player, current.entry.uri))) {
     const entry = current && isSameTrack(player, current.entry.uri) ? current.entry : null;
-    const np = player ? toNowPlaying(player, entry) : null;
+    const np = player ? toNowPlaying(player, entry, cfg.fallbackPlaylist) : null;
     await setNowPlaying(np);
     if (previous?.uri !== np?.uri) await publishState();
     else await publish({ type: "now", now: np });
@@ -171,6 +207,7 @@ async function tick(): Promise<number> {
 async function main() {
   await redis.connect().catch(() => {}); // lazyConnect; commands also auto-connect
   await getEventConfig(); // make sure the event row exists
+  await refreshLeaderboard().catch((err) => console.error("[worker] leaderboard refresh failed", err));
   console.log(`[worker] started for event "${env.eventId}" (poll ${POLL_MS}ms, lock ${LOCK_MS}ms, end ${END_MS}ms)`);
 
   while (running) {

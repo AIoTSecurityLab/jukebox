@@ -244,21 +244,27 @@ function UsersTable({
 
 function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
   const [cfg, setCfg] = useState<EventConfig | null>(null);
+  // Edited as free text (one per line) and split on the server.
+  const [blockedText, setBlockedText] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    api<EventConfig>("/api/admin/event").then((r) => r.ok && setCfg(r.data));
+    api<EventConfig>("/api/admin/event").then((r) => {
+      if (!r.ok) return;
+      setCfg(r.data);
+      setBlockedText(r.data.blockedTerms.join("\n"));
+    });
   }, []);
 
   if (!cfg) return <p className="text-sm text-zinc-500">Loading settings…</p>;
 
-  const num = (key: keyof EventConfig, label: string, hint: string, suffix?: string) => (
+  const num = (key: keyof EventConfig, label: string, hint: string, suffix?: string, min = 1) => (
     <label className="block space-y-1">
       <span className="text-sm font-medium text-zinc-200">{label}</span>
       <div className="flex items-center gap-2">
         <input
           type="number"
-          min={1}
+          min={min}
           value={cfg[key] as number}
           onChange={(e) => setCfg({ ...cfg, [key]: Number(e.target.value) })}
           className="w-32 rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-white focus:border-amber-400/60 focus:outline-none"
@@ -272,10 +278,14 @@ function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
-    const r = await api<EventConfig & { error?: string }>("/api/admin/event", { method: "PATCH", body: JSON.stringify(cfg) });
+    const r = await api<EventConfig & { error?: string }>("/api/admin/event", {
+      method: "PATCH",
+      body: JSON.stringify({ ...cfg, fallbackPlaylist: cfg?.fallbackPlaylist ?? "", blockedTerms: blockedText }),
+    });
     setSaving(false);
     if (r.ok) {
       setCfg(r.data);
+      setBlockedText(r.data.blockedTerms.join("\n"));
       onMessage({ kind: "ok", text: "Settings saved" });
     } else onMessage({ kind: "error", text: r.data.error ?? "Save failed" });
   }
@@ -300,6 +310,34 @@ function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
       <label className="flex items-center gap-3">
         <input type="checkbox" checked={cfg.allowExplicit} onChange={(e) => setCfg({ ...cfg, allowExplicit: e.target.checked })} className="h-4 w-4 accent-amber-400" />
         <span className="text-sm text-zinc-200">Allow explicit tracks</span>
+      </label>
+
+      <h2 className="pt-2 text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Crowd &amp; fairness</h2>
+      <div className="grid grid-cols-2 gap-4">
+        {num("maxQueuedPerUser", "Songs waiting per user", "How many songs one person can have in the queue at once. 0 = no limit.", "songs", 0)}
+        {num("replayCooldownMin", "Replay cooldown", "A song that played can't be requested again for this long. 0 = off.", "minutes", 0)}
+      </div>
+      {num("skipVotePercent", "Vote-to-skip threshold", "Share of signed-in people with the app open needed to skip a song. 0 = off.", "%", 0)}
+      <label className="block space-y-1">
+        <span className="text-sm font-medium text-zinc-200">Fallback playlist</span>
+        <input
+          value={cfg.fallbackPlaylist ?? ""}
+          onChange={(e) => setCfg({ ...cfg, fallbackPlaylist: e.target.value })}
+          placeholder="https://open.spotify.com/playlist/…"
+          className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-sm text-white placeholder:text-zinc-600 focus:border-amber-400/60 focus:outline-none"
+        />
+        <span className="block text-xs text-zinc-500">Played on shuffle when the queue is empty, instead of Spotify autoplay. Leave blank to turn off.</span>
+      </label>
+      <label className="block space-y-1">
+        <span className="text-sm font-medium text-zinc-200">Blocked artists &amp; words</span>
+        <textarea
+          value={blockedText}
+          onChange={(e) => setBlockedText(e.target.value)}
+          rows={4}
+          placeholder={"one per line, e.g.\nnickelback\nremix"}
+          className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-mono text-sm text-white placeholder:text-zinc-600 focus:border-amber-400/60 focus:outline-none"
+        />
+        <span className="block text-xs text-zinc-500">Tracks whose title, artist or album contain any of these are hidden from search and can&apos;t be requested.</span>
       </label>
       <button type="submit" disabled={saving} className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-300 disabled:opacity-50">
         {saving ? "Saving…" : "Save settings"}

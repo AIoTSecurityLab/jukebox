@@ -95,6 +95,11 @@ model Event {
   rateLimitWindowSec Int      @default(600) // T: window length in seconds
   maxDurationSec     Int      @default(480) // reject tracks longer than this
   allowExplicit      Boolean  @default(false)
+  replayCooldownMin  Int      @default(60) // a played song can't be re-requested for this long (0 = off)
+  maxQueuedPerUser   Int      @default(2) // tracks one user may have waiting at once (0 = unlimited)
+  skipVotePercent    Int      @default(30) // % of online users needed to vote-skip (0 = off)
+  fallbackPlaylist   String? // spotify:playlist:… played when the queue runs dry
+  blockedTerms       String[] @default([]) // lowercase words blocked in title/artist/album
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 

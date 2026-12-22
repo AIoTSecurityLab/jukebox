@@ -45,6 +45,28 @@ export interface NowPlaying {
   fetchedAt: number;
   /** Present when the track came from the jukebox queue. */
   entry: Pick<QueueEntry, "submittedByName" | "submittedByAvatar" | "source" | "votes"> | null;
+  /** True when it's playing from the organizer's fallback playlist. */
+  fallback?: boolean;
+}
+
+export interface SkipVoteState {
+  /** Track the votes are for (votes reset when the track changes). */
+  uri: string;
+  voters: string[];
+  needed: number;
+}
+
+export interface LeaderboardRow {
+  userId: string;
+  name: string;
+  image: string | null;
+  plays: number;
+  votes: number;
+}
+
+export interface Leaderboard {
+  topDjs: LeaderboardRow[];
+  topTrack: { title: string; artist: string; votes: number; submittedByName: string | null } | null;
 }
 
 export interface JukeboxState {
@@ -56,6 +78,9 @@ export interface JukeboxState {
   nowPlaying: NowPlaying | null;
   queueCap: number;
   total: number;
+  /** null when vote-to-skip is off or nothing is playing. */
+  skipVotes: SkipVoteState | null;
+  leaderboard: Leaderboard | null;
 }
 
 export interface EventConfig {
@@ -66,6 +91,11 @@ export interface EventConfig {
   rateLimitWindowSec: number;
   maxDurationSec: number;
   allowExplicit: boolean;
+  replayCooldownMin: number;
+  maxQueuedPerUser: number;
+  skipVotePercent: number;
+  fallbackPlaylist: string | null;
+  blockedTerms: string[];
 }
 
 export interface RateLimitStatus {

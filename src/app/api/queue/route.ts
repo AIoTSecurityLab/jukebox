@@ -1,6 +1,7 @@
-import { getEventConfig } from "@/lib/event-config";
+import { blockedTermIn, getEventConfig } from "@/lib/event-config";
+import { env } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
-import { addTrack, getRateLimitStatus, getSnapshot, publishState } from "@/lib/queue";
+import { addTrack, getNowPlaying, getRateLimitStatus, getSnapshot, getUpNext, publishState } from "@/lib/queue";
 import { jsonError, requireUser } from "@/lib/session";
 import { getTrack, SpotifyError } from "@/lib/spotify";
 
@@ -35,6 +36,25 @@ export async function POST(req: Request) {
   if (!isAdmin) {
     if (track.durationMs > config.maxDurationSec * 1000) return jsonError(422, "Track is longer than the event allows");
     if (track.explicit && !config.allowExplicit) return jsonError(422, "Explicit tracks are disabled for this event");
+    if (blockedTermIn(config, track)) return jsonError(422, "The organizers have blocked this track or artist");
+
+    const [np, upNext] = await Promise.all([getNowPlaying(), getUpNext()]);
+    if (np?.uri === track.uri) return jsonError(409, "That song is playing right now");
+    if (upNext?.uri === track.uri) return jsonError(409, "That song is up next");
+
+    if (config.replayCooldownMin > 0) {
+      const cooldownMs = config.replayCooldownMin * 60_000;
+      const lastPlay = await prisma.playHistory.findFirst({
+        where: { eventId: env.eventId, trackUri: track.uri, queuedAt: { gte: new Date(Date.now() - cooldownMs) } },
+        orderBy: { queuedAt: "desc" },
+        select: { queuedAt: true },
+      });
+      if (lastPlay) {
+        const ago = Math.max(1, Math.round((Date.now() - lastPlay.queuedAt.getTime()) / 60_000));
+        const wait = Math.max(1, Math.ceil((lastPlay.queuedAt.getTime() + cooldownMs - Date.now()) / 60_000));
+        return jsonError(409, `That song played ${ago} min ago. It can be requested again in ${wait} min.`, { reason: "recently_played" });
+      }
+    }
   }
 
   const result = await addTrack({
@@ -51,6 +71,7 @@ export async function POST(req: Request) {
       duplicate: "That track is already in the queue",
       full: `The queue is full (${config.queueCap} tracks). Upvote something instead!`,
       rate_limited: "Slow down! You've hit your request limit",
+      user_full: `You already have ${config.maxQueuedPerUser} song${config.maxQueuedPerUser === 1 ? "" : "s"} waiting. Add more once one plays!`,
     } as const;
     const status = result.reason === "rate_limited" ? 429 : 409;
     return jsonError(status, messages[result.reason], { reason: result.reason, retryAfterMs: result.retryAfterMs, limits });

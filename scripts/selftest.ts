@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 process.env.EVENT_ID = `selftest-${randomUUID().slice(0, 8)}`;
 
 async function main() {
-  const { addTrack, getSnapshot, popNext, removeEntry, vote, getRateLimitStatus } = await import("../src/lib/queue");
+  const { addTrack, getSnapshot, moveEntry, popNext, removeEntry, vote, getRateLimitStatus } = await import("../src/lib/queue");
   const { redis } = await import("../src/lib/redis");
   const { prisma } = await import("../src/lib/prisma");
   const { bootstrapFirstAdmin } = await import("../src/lib/auth");
@@ -25,6 +25,11 @@ async function main() {
     rateLimitWindowSec: 60,
     maxDurationSec: 600,
     allowExplicit: true,
+    replayCooldownMin: 0,
+    maxQueuedPerUser: 0,
+    skipVotePercent: 30,
+    fallbackPlaylist: null,
+    blockedTerms: [],
   };
   const track = (n: number) => ({
     id: `track${n}xxxxxxxx`,
@@ -135,6 +140,37 @@ async function main() {
     const s2 = await getSnapshot(cfg);
     assert.equal(s2.userQueue.find((e) => e.entryId === target)?.votes, 50 + after.userQueue[0].votes);
     pass("50 concurrent votes are all counted exactly once");
+
+    // --- Per-user cap on waiting tracks
+    const capCfg: Cfg = { ...cfg, maxQueuedPerUser: 1, queueCap: 100, rateLimitCount: 100 };
+    const addAs = (user: string, n: number, target: "admin" | "user" = "user", bypass = false) =>
+      addTrack({ submitter: who(user), track: track(n), target, bypassLimits: bypass, config: capCfg });
+    const c1 = await addAs("frank", 40);
+    const c2 = await addAs("frank", 41);
+    assert.ok(c1.ok);
+    assert.ok(!c2.ok && c2.reason === "user_full");
+    assert.ok(await removeEntry(c1.entryId));
+    const c3 = await addAs("frank", 41);
+    assert.ok(c3.ok, "slot frees up after removal");
+    pass("per-user cap blocks a second waiting track and frees the slot on removal");
+
+    // --- Admin reordering
+    const m1 = await addAs("admin1", 50, "admin", true);
+    const m2 = await addAs("admin1", 51, "admin", true);
+    assert.ok(m1.ok && m2.ok);
+    assert.equal(await moveEntry(m2.entryId, "up"), "ok");
+    let order = (await getSnapshot(capCfg)).adminQueue.map((e) => e.entryId);
+    assert.ok(order.indexOf(m2.entryId) < order.indexOf(m1.entryId));
+    assert.equal(await moveEntry(c3.entryId, "promote"), "ok");
+    let ms = await getSnapshot(capCfg);
+    assert.equal(ms.adminQueue.at(-1)?.entryId, c3.entryId);
+    assert.equal(ms.adminQueue.at(-1)?.source, "admin");
+    assert.equal(await moveEntry(c3.entryId, "demote"), "ok");
+    ms = await getSnapshot(capCfg);
+    assert.ok(ms.userQueue.some((e) => e.entryId === c3.entryId && e.source === "user"));
+    order = ms.adminQueue.map((e) => e.entryId);
+    assert.equal(await moveEntry(order[0], "up"), "edge");
+    pass("organizer picks reorder, and entries promote/demote between queues");
 
     // --- First-user admin bootstrap race
     const existingAdmins = await prisma.user.count({ where: { role: "admin" } });

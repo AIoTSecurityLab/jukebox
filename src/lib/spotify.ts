@@ -245,12 +245,19 @@ export interface PlayerSnapshot {
   isPlaying: boolean;
   /** Original URI when Spotify relinked the track (so it differs from what we queued). */
   linkedFromUri?: string | null;
+  /** Playlist/album Spotify is playing from, if any. */
+  contextUri?: string | null;
 }
 
 export async function getCurrentlyPlaying(): Promise<PlayerSnapshot | null> {
   const res = await hostApi("/me/player/currently-playing?additional_types=track&market=from_token");
   if (res.status === 204) return null;
-  const body = (await res.json()) as { is_playing: boolean; progress_ms: number | null; item: RawTrack | null };
+  const body = (await res.json()) as {
+    is_playing: boolean;
+    progress_ms: number | null;
+    item: RawTrack | null;
+    context: { uri: string } | null;
+  };
   if (!body?.item) return null;
   const t = mapTrack(body.item);
   return {
@@ -262,6 +269,7 @@ export async function getCurrentlyPlaying(): Promise<PlayerSnapshot | null> {
     progressMs: body.progress_ms ?? 0,
     isPlaying: body.is_playing,
     linkedFromUri: body.item.linked_from?.uri ?? null,
+    contextUri: body.context?.uri ?? null,
   };
 }
 
@@ -272,6 +280,12 @@ export async function addToSpotifyQueue(uri: string) {
 
 export async function playNow(uri: string) {
   await hostApi("/me/player/play", { method: "PUT", body: JSON.stringify({ uris: [uri] }) });
+}
+
+/** Plays a playlist/album on shuffle (the fallback when the queue is empty). */
+export async function playContext(contextUri: string) {
+  await hostApi("/me/player/shuffle?state=true", { method: "PUT" }).catch(() => {});
+  await hostApi("/me/player/play", { method: "PUT", body: JSON.stringify({ context_uri: contextUri }) });
 }
 
 /** Repeat must be off, or a single-track `playNow` context loops forever. */

@@ -8,10 +8,10 @@ import next from "next";
 import { Server } from "socket.io";
 import { auth } from "./src/lib/auth";
 import { env } from "./src/lib/env";
-import { BUS_CHANNEL } from "./src/lib/keys";
+import { BUS_CHANNEL, keys } from "./src/lib/keys";
 import { prisma } from "./src/lib/prisma";
 import { getSnapshot } from "./src/lib/queue";
-import { createSubscriber } from "./src/lib/redis";
+import { createSubscriber, redis } from "./src/lib/redis";
 import type { BusMessage } from "./src/lib/types";
 
 const port = parseInt(process.env.PORT || "3000", 10);
@@ -70,11 +70,26 @@ async function main() {
     nextFn();
   });
 
+  // Signed-in users with the app open: the base for the vote-to-skip threshold.
+  const onlineKey = keys().online;
+  const openSockets = new Map<string, number>();
+  await redis.del(onlineKey).catch(() => {});
+
   io.on("connection", async (socket) => {
     const user = socket.data.user as { id: string; role: string } | undefined;
     if (user) {
       socket.join(`user:${user.id}`);
       if (user.role === "admin") socket.join("admins");
+      openSockets.set(user.id, (openSockets.get(user.id) ?? 0) + 1);
+      redis.sadd(onlineKey, user.id).catch(() => {});
+      socket.on("disconnect", () => {
+        const n = (openSockets.get(user.id) ?? 1) - 1;
+        if (n > 0) openSockets.set(user.id, n);
+        else {
+          openSockets.delete(user.id);
+          redis.srem(onlineKey, user.id).catch(() => {});
+        }
+      });
     }
     try {
       socket.emit("state", await getSnapshot());

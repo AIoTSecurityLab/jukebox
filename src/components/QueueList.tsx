@@ -26,11 +26,23 @@ export function QueueList({ state, meId, canRemove, onError }: Props) {
 
   async function remove(e: QueueEntry) {
     setBusy(e.entryId);
-    const res = await api<{ error?: string; note?: string }>(`/api/admin/queue/${e.entryId}`, { method: "DELETE" });
+    // Admins use the admin route (any song); everyone else withdraws their own.
+    const path = canRemove ? `/api/admin/queue/${e.entryId}` : `/api/queue/${e.entryId}`;
+    const res = await api<{ error?: string; note?: string }>(path, { method: "DELETE" });
     if (!res.ok) onError?.(res.data.error ?? "Remove failed");
     else if (res.data.note) onError?.(res.data.note);
     setBusy(null);
   }
+
+  async function move(e: QueueEntry, action: "promote" | "demote" | "up" | "down") {
+    setBusy(e.entryId);
+    const res = await api<{ error?: string }>(`/api/admin/queue/${e.entryId}`, { method: "PATCH", body: JSON.stringify({ action }) });
+    if (!res.ok) onError?.(res.data.error ?? "Move failed");
+    setBusy(null);
+  }
+
+  /** Admins can remove anything; attendees only their own waiting songs. */
+  const removable = (e: QueueEntry) => (canRemove || (!!meId && e.submittedById === meId) ? () => remove(e) : undefined);
 
   const empty = !state.upNext && state.adminQueue.length === 0 && state.userQueue.length === 0;
 
@@ -53,6 +65,7 @@ export function QueueList({ state, meId, canRemove, onError }: Props) {
             // Once it's in Spotify's queue it can't be taken back out, so it's locked.
             onRemove={canRemove && !state.upNext.queuedOnSpotify ? () => remove(state.upNext!) : undefined}
             busy={busy === state.upNext.entryId}
+            mine={state.upNext.submittedById === meId}
           />
         </ul>
       )}
@@ -61,8 +74,30 @@ export function QueueList({ state, meId, canRemove, onError }: Props) {
         <div>
           <h3 className="mb-2 text-xs font-medium text-fuchsia-300">Organizer picks · play first</h3>
           <ul className="space-y-2">
-            {state.adminQueue.map((e) => (
-              <Row key={e.entryId} entry={e} badge={<Badge tone="fuchsia">Organizer</Badge>} onRemove={canRemove ? () => remove(e) : undefined} busy={busy === e.entryId} />
+            {state.adminQueue.map((e, i) => (
+              <Row
+                key={e.entryId}
+                entry={e}
+                badge={<Badge tone="fuchsia">Organizer</Badge>}
+                onRemove={removable(e)}
+                busy={busy === e.entryId}
+                mine={e.submittedById === meId}
+                tools={
+                  canRemove && (
+                    <>
+                      <Tool label="Move up" disabled={i === 0 || busy === e.entryId} onClick={() => move(e, "up")}>
+                        ↑
+                      </Tool>
+                      <Tool label="Move down" disabled={i === state.adminQueue.length - 1 || busy === e.entryId} onClick={() => move(e, "down")}>
+                        ↓
+                      </Tool>
+                      <Tool label="Move to community queue" disabled={busy === e.entryId} onClick={() => move(e, "demote")}>
+                        ⤓
+                      </Tool>
+                    </>
+                  )
+                }
+              />
             ))}
           </ul>
         </div>
@@ -80,7 +115,15 @@ export function QueueList({ state, meId, canRemove, onError }: Props) {
                   entry={e}
                   position={i + 1}
                   busy={busy === e.entryId}
-                  onRemove={canRemove ? () => remove(e) : undefined}
+                  onRemove={removable(e)}
+                  mine={e.submittedById === meId}
+                  tools={
+                    canRemove && (
+                      <Tool label="Promote to organizer picks (plays first)" disabled={busy === e.entryId} onClick={() => move(e, "promote")}>
+                        ⤒
+                      </Tool>
+                    )
+                  }
                   vote={
                     <button
                       type="button"
@@ -113,6 +156,21 @@ function Badge({ children, tone }: { children: React.ReactNode; tone: "amber" | 
   return <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${cls}`}>{children}</span>;
 }
 
+function Tool({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sm text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-30"
+    >
+      {children}
+    </button>
+  );
+}
+
 function Row({
   entry,
   badge,
@@ -120,6 +178,8 @@ function Row({
   position,
   onRemove,
   busy,
+  mine,
+  tools,
 }: {
   entry: QueueEntry;
   badge?: React.ReactNode;
@@ -127,9 +187,12 @@ function Row({
   position?: number;
   onRemove?: () => void;
   busy?: boolean;
+  /** Added by the signed-in user. */
+  mine?: boolean;
+  tools?: React.ReactNode;
 }) {
   return (
-    <li className="flex items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] p-2 pr-3">
+    <li className={`flex items-center gap-3 rounded-xl border p-2 pr-3 ${mine ? "border-amber-400/20 bg-amber-400/[0.04]" : "border-white/5 bg-white/[0.03]"}`}>
       {position !== undefined && <span className="w-5 text-right font-mono text-xs text-zinc-500">{position}</span>}
       <AlbumArt src={entry.art} size={44} />
       <div className="min-w-0 flex-1">
@@ -144,11 +207,12 @@ function Row({
         </p>
         <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
           <Avatar src={entry.submittedByAvatar} name={entry.submittedByName} size={14} />
-          <span className="truncate">{entry.submittedByName}</span>
+          <span className="truncate">{mine ? "You" : entry.submittedByName}</span>
           <span>· {formatDuration(entry.durationMs)}</span>
           {badge}
         </p>
       </div>
+      {tools && <div className="flex shrink-0 items-center">{tools}</div>}
       {onRemove && (
         <button type="button" onClick={onRemove} disabled={busy} className="shrink-0 rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50">
           Remove

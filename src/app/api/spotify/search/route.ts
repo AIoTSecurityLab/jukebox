@@ -1,4 +1,4 @@
-import { getEventConfig } from "@/lib/event-config";
+import { blockedTermIn, getEventConfig } from "@/lib/event-config";
 import { jsonError, requireUser } from "@/lib/session";
 import { searchTracks, SpotifyError } from "@/lib/spotify";
 
@@ -13,7 +13,7 @@ export async function GET(req: Request) {
   try {
     const [tracks, config] = await Promise.all([searchTracks(q), getEventConfig()]);
     const filtered = tracks.filter(
-      (t) => t.durationMs <= config.maxDurationSec * 1000 && (config.allowExplicit || !t.explicit),
+      (t) => t.durationMs <= config.maxDurationSec * 1000 && (config.allowExplicit || !t.explicit) && !blockedTermIn(config, t),
     );
     return Response.json({ tracks: filtered, hidden: tracks.length - filtered.length });
   } catch (err) {

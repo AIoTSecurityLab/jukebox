@@ -63,6 +63,12 @@ npm run selftest     # integration tests for the queue engine (real Redis + Post
 * **Per-User Rate Limiting (`N` adds per `T` seconds):** Atomic sliding-window rate limits stop individual users flooding the queue, with live cooldown timers in the UI.
 * **Discord OAuth2 Authentication:** Attendees sign in with Discord via Better-Auth, optionally gated to your hackathon's Discord server. This stops incognito multi-voting and ties every pick to a verified Discord username and avatar.
 * **Live Sync & Projector View:** Real-time WebSocket updates broadcast vote shifts, queue re-ordering and "Now Playing" metadata to phones and venue screens.
+* **Replay Cooldown:** A song that just played can't be requested again for a configurable time (default 60 min), and neither can the song playing now or the one up next.
+* **Per-User Queue Cap:** Each person can have only a limited number of songs waiting at once (default 2), enforced atomically in Redis. Attendees can withdraw their own waiting songs.
+* **Vote-to-Skip:** Attendees can vote to skip the current song; it skips once a configurable share of the signed-in people with the app open agree (default 30%).
+* **Fallback Playlist:** When the queue runs dry the worker plays an organizer-chosen playlist on shuffle instead of Spotify autoplay. New requests take over as soon as they're added.
+* **"You're Up Next" Alerts & Leaderboard:** Submitters get a toast when their song is locked in; the projector shows tonight's top DJs and the most-upvoted song.
+* **Admin Queue Tools:** Reorder organizer picks, promote community songs to play first (or demote them), and block artists or words from search and requests. Once a song is in Spotify's own queue it's locked and can't be removed.
 
 ---
 

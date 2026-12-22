@@ -1,4 +1,4 @@
-import { getUpNext, publishState, removeEntry } from "@/lib/queue";
+import { getUpNext, moveEntry, publishState, removeEntry, type MoveAction } from "@/lib/queue";
 import { removeUpNext } from "@/lib/playback";
 import { jsonError, requireAdmin } from "@/lib/session";
 
@@ -29,4 +29,25 @@ export async function DELETE(req: Request, ctx: RouteContext<"/api/admin/queue/[
   if (!removed) return jsonError(404, "Entry not found");
   await publishState();
   return Response.json({ removed: true });
+}
+
+const ACTIONS: MoveAction[] = ["promote", "demote", "up", "down"];
+
+/**
+ * Reorder. Body: { action: "promote" | "demote" | "up" | "down" }
+ *  promote: community pick -> end of organizer picks; demote: the reverse;
+ *  up/down: move an organizer pick one place.
+ */
+export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/queue/[entryId]">) {
+  const admin = await requireAdmin(req);
+  if (admin instanceof Response) return admin;
+  const { entryId } = await ctx.params;
+  const { action } = (await req.json().catch(() => ({}))) as { action?: string };
+  if (!ACTIONS.includes(action as MoveAction)) return jsonError(400, "action must be promote, demote, up or down");
+
+  const res = await moveEntry(entryId, action as MoveAction);
+  if (res === "not_found") return jsonError(404, "That track isn't waiting in the queue any more");
+  if (res === "edge") return Response.json({ moved: false });
+  await publishState();
+  return Response.json({ moved: true });
 }

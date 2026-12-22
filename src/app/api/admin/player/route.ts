@@ -1,6 +1,7 @@
-import { hasQueuedTrack, startNextTrack } from "@/lib/playback";
+import { publishState } from "@/lib/queue";
+import { skipCurrent } from "@/lib/playback";
 import { jsonError, requireAdmin } from "@/lib/session";
-import { pausePlayback, resumePlayback, skipToNext, SpotifyError } from "@/lib/spotify";
+import { pausePlayback, resumePlayback, SpotifyError } from "@/lib/spotify";
 
 /** Transport controls for the host account. Body: { action: "play" | "pause" | "skip" } */
 export async function POST(req: Request) {
@@ -11,16 +12,12 @@ export async function POST(req: Request) {
     if (action === "play") await resumePlayback();
     else if (action === "pause") await pausePlayback();
     else if (action === "skip") {
-      // Skip goes to the next track in the *web* queue. If up next is already in
-      // Spotify's queue, startNextTrack skips forward to it (never plays it twice).
-      if (await hasQueuedTrack()) {
-        const started = await startNextTrack();
-        if (!started) return jsonError(409, "A track change is already in progress, try again in a second");
-        return Response.json({ ok: true, playing: { title: started.title, artist: started.artist } });
-      }
-      // Nothing queued in the jukebox: let Spotify move on by itself.
-      await skipToNext();
-      return Response.json({ ok: true, playing: null, note: "Jukebox queue is empty, so Spotify picked the next track" });
+      // Next web-queue track (skipping forward if it's already in Spotify's
+      // queue); with an empty queue, the fallback playlist or Spotify's pick.
+      const result = await skipCurrent();
+      if (!result) return jsonError(409, "A track change is already in progress, try again in a second");
+      await publishState();
+      return Response.json({ ok: true, ...result });
     } else return jsonError(400, "Unknown action");
     return Response.json({ ok: true });
   } catch (err) {

@@ -1,6 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { authClient } from "@/lib/auth-client";
 import type { AppUser } from "@/lib/session";
 import type { RateLimitStatus } from "@/lib/types";
@@ -32,6 +32,24 @@ export function AttendeeApp({ user }: { user: AppUser }) {
     api<{ limits: RateLimitStatus }>("/api/me").then((r) => r.ok && setLimits(r.data.limits));
   }, []);
 
+  // Celebrate when one of your songs gets locked in as up next (once per entry).
+  const announced = useRef<Set<string>>(new Set());
+  const upNext = state?.upNext;
+  useEffect(() => {
+    if (!upNext || upNext.submittedById !== user.id || announced.current.has(upNext.entryId)) return;
+    announced.current.add(upNext.entryId);
+    message({ kind: "ok", text: `🎉 Your song “${upNext.title}” is up next!` });
+  }, [upNext, user.id, message]);
+
+  const [skipBusy, setSkipBusy] = useState(false);
+  async function toggleSkip(uri: string, voted: boolean) {
+    setSkipBusy(true);
+    const r = await api<{ error?: string; skipped?: boolean }>("/api/skip-vote", { method: voted ? "DELETE" : "POST", body: JSON.stringify({ uri }) });
+    setSkipBusy(false);
+    if (!r.ok) message({ kind: "error", text: r.data.error ?? "Vote failed" });
+    else if (r.data.skipped) message({ kind: "ok", text: "The crowd has spoken. Skipped! ⏭" });
+  }
+
   // When a cooldown expires, refresh the window from the server.
   useEffect(() => {
     if (!limits?.nextSlotAt) return;
@@ -46,7 +64,7 @@ export function AttendeeApp({ user }: { user: AppUser }) {
     <div className="mx-auto w-full max-w-2xl px-4 pb-24">
       <Header user={user} title={state?.eventName ?? "Jukebox"} connected={connected} />
       <div className="space-y-6">
-        <NowPlayingCard now={now} />
+        <NowPlayingCard now={now} skip={state ? { votes: state.skipVotes, meId: user.id, busy: skipBusy, onToggle: toggleSkip } : undefined} />
         <SearchPanel isAdmin={user.role === "admin"} limits={limits} onLimits={setLimits} onMessage={message} />
         {state ? <QueueList state={state} meId={user.id} onError={(text) => message({ kind: "error", text })} /> : <p className="text-sm text-zinc-500">Connecting…</p>}
       </div>

@@ -17,7 +17,10 @@ export function Projector() {
     () => "",
   );
 
-  const upcoming = state ? [...(state.upNext ? [state.upNext] : []), ...state.adminQueue, ...state.userQueue].slice(0, 6) : [];
+  const board = state?.leaderboard;
+  const hasBoard = !!board && (board.topDjs.length > 0 || !!board.topTrack);
+  // Make room for the leaderboard when there is one.
+  const upcoming = state ? [...(state.upNext ? [state.upNext] : []), ...state.adminQueue, ...state.userQueue].slice(0, hasBoard ? 4 : 6) : [];
   const pct = now?.durationMs ? (progress / now.durationMs) * 100 : 0;
 
   return (
@@ -43,6 +46,12 @@ export function Projector() {
                 <p className="mt-3 flex items-center gap-2 text-[1.2vw] text-zinc-300">
                   <Avatar src={now.entry.submittedByAvatar} name={now.entry.submittedByName} size={32} />
                   {now.entry.source === "admin" ? "Organizer pick" : `Requested by ${now.entry.submittedByName}`}
+                </p>
+              )}
+              {!now.entry && now.fallback && <p className="mt-3 text-[1.2vw] text-zinc-400">🎧 House playlist · scan to request a song</p>}
+              {state?.skipVotes && state.skipVotes.uri === now.uri && state.skipVotes.voters.length > 0 && (
+                <p className="mt-2 font-mono text-[1vw] text-red-300">
+                  ⏭ {state.skipVotes.voters.length}/{state.skipVotes.needed} votes to skip
                 </p>
               )}
               <div className="mt-[2vw] h-2 w-full max-w-[40vw] overflow-hidden rounded-full bg-white/15">
@@ -79,6 +88,30 @@ export function Projector() {
             ))}
             {upcoming.length === 0 && <li className="text-[1.4vw] text-zinc-500">Queue is empty — scan to add a song!</li>}
           </ol>
+
+          {hasBoard && (
+            <div className="mt-[2vw]">
+              <h2 className="text-[1vw] font-semibold uppercase tracking-[0.3em] text-zinc-400">Top DJs tonight</h2>
+              <ol className="mt-[0.8vw] space-y-[0.5vw]">
+                {board.topDjs.slice(0, 3).map((d, i) => (
+                  <li key={d.userId} className="flex items-center gap-[0.8vw] text-[1.2vw]">
+                    <span className="w-[1.6vw] text-center">{["🥇", "🥈", "🥉"][i]}</span>
+                    <Avatar src={d.image} name={d.name} size={32} />
+                    <span className="min-w-0 flex-1 truncate font-semibold">{d.name}</span>
+                    <span className="font-mono text-[1vw] text-zinc-400">
+                      {d.plays} played · ▲{d.votes}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+              {board.topTrack && (
+                <p className="mt-[0.8vw] truncate text-[1vw] text-zinc-400">
+                  ❤️ Most loved: <span className="font-semibold text-white">{board.topTrack.title}</span> · ▲{board.topTrack.votes}
+                  {board.topTrack.submittedByName && ` · ${board.topTrack.submittedByName}`}
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="mt-auto flex items-end gap-[1.5vw] pt-[2vw]">
             {origin && (

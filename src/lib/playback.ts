@@ -1,10 +1,19 @@
 import { env } from "./env";
+import { getEventConfig } from "./event-config";
 import { keys } from "./keys";
 import { prisma } from "./prisma";
-import { getUpNext, popNext, publishState, setNowPlaying, setUpNext } from "./queue";
+import { getNowPlaying, getUpNext, popNext, publishState, setNowPlaying, setUpNext } from "./queue";
 import { redis } from "./redis";
-import { addToSpotifyQueue, playNow, setRepeatOff, skipToNext, type PlayerSnapshot } from "./spotify";
-import type { NowPlaying, QueueEntry } from "./types";
+import {
+  addToSpotifyQueue,
+  getCurrentlyPlaying,
+  playContext,
+  playNow,
+  setRepeatOff,
+  skipToNext,
+  type PlayerSnapshot,
+} from "./spotify";
+import type { Leaderboard, NowPlaying, QueueEntry } from "./types";
 
 /**
  * The web queue is the source of truth. Only the single locked "up next"
@@ -43,8 +52,9 @@ async function setCurrent(c: CurrentTrack | null) {
   else await redis.del(keys().current);
 }
 
-export function toNowPlaying(p: PlayerSnapshot, entry: QueueEntry | null): NowPlaying {
+export function toNowPlaying(p: PlayerSnapshot, entry: QueueEntry | null, fallbackUri?: string | null): NowPlaying {
   return {
+    fallback: !entry && !!fallbackUri && p.contextUri === fallbackUri,
     uri: p.uri,
     title: p.title,
     artist: p.artist,
@@ -82,6 +92,38 @@ async function logPlay(entry: QueueEntry) {
   } catch (err) {
     console.error("[playback] failed to log play", err);
   }
+  await refreshLeaderboard().catch((err) => console.error("[playback] leaderboard refresh failed", err));
+}
+
+/** Recomputes tonight's top DJs and most-loved track (cached for the projector). */
+export async function refreshLeaderboard() {
+  const where = { eventId: env.eventId, source: "user", submittedById: { not: null } };
+  const groups = await prisma.playHistory.groupBy({
+    by: ["submittedById"],
+    where,
+    _count: { _all: true },
+    _sum: { votes: true },
+    orderBy: [{ _count: { submittedById: "desc" } }, { _sum: { votes: "desc" } }],
+    take: 5,
+  });
+  const ids = groups.map((g) => g.submittedById!);
+  const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, discordUsername: true, image: true } });
+  const byId = new Map(users.map((u) => [u.id, u]));
+  const top = await prisma.playHistory.findFirst({
+    where: { ...where, votes: { gt: 0 } },
+    orderBy: [{ votes: "desc" }, { queuedAt: "asc" }],
+    include: { submittedBy: { select: { name: true, discordUsername: true } } },
+  });
+  const board: Leaderboard = {
+    topDjs: groups.flatMap((g) => {
+      const u = byId.get(g.submittedById!);
+      return u ? [{ userId: u.id, name: u.discordUsername ?? u.name, image: u.image, plays: g._count._all, votes: g._sum.votes ?? 0 }] : [];
+    }),
+    topTrack: top
+      ? { title: top.title, artist: top.artist, votes: top.votes, submittedByName: top.submittedBy ? (top.submittedBy.discordUsername ?? top.submittedBy.name) : null }
+      : null,
+  };
+  await redis.set(keys().leaderboard, JSON.stringify(board));
 }
 
 /**
@@ -217,6 +259,62 @@ export async function startNextTrack(): Promise<QueueEntry | null> {
     console.log(`[playback] started ${entry.title} — ${entry.artist} (${entry.source})`);
     return entry;
   });
+}
+
+/** Marks a track change we made, so the worker ignores stale player reads. */
+async function settleFor(ms = SETTLE_MS) {
+  await redis.set(keys().settle, "1", "PX", ms);
+}
+
+export async function isSettling() {
+  return (await redis.exists(keys().settle)) === 1;
+}
+
+/** Starts the organizer's fallback playlist (on shuffle) when the queue is empty. */
+export async function startFallback(contextUri: string): Promise<boolean> {
+  return (
+    (await withTransitionLock(async () => {
+      if (await hasQueuedTrack()) return false; // someone just added a song
+      await playContext(contextUri);
+      await settleFor();
+      await setCurrent(null);
+      console.log(`[playback] queue empty, playing fallback ${contextUri}`);
+      return true;
+    })) ?? false
+  );
+}
+
+export type SkipResult = { playing: { title: string; artist: string } | null; note?: string };
+
+/**
+ * Skips the current song (admin Skip and crowd vote-skip). Goes to the next
+ * web-queue track; with an empty queue it plays the fallback playlist, or lets
+ * Spotify move on. Returns null when another track change is in progress.
+ */
+export async function skipCurrent(): Promise<SkipResult | null> {
+  const np = await getNowPlaying();
+  if (np) await redis.del(keys().skipVotes(np.uri));
+
+  if (await hasQueuedTrack()) {
+    const started = await startNextTrack();
+    return started ? { playing: { title: started.title, artist: started.artist } } : null;
+  }
+
+  const { fallbackPlaylist } = await getEventConfig();
+  if (fallbackPlaylist) {
+    const player = await getCurrentlyPlaying();
+    if (player?.contextUri !== fallbackPlaylist) {
+      if (!(await startFallback(fallbackPlaylist))) return null;
+      return { playing: null, note: "Queue is empty, so the fallback playlist is playing" };
+    }
+    await skipToNext();
+    await settleFor();
+    return { playing: null, note: "Next song from the fallback playlist" };
+  }
+
+  await skipToNext();
+  await settleFor();
+  return { playing: null, note: "Jukebox queue is empty, so Spotify picked the next track" };
 }
 
 /** True if a queued track exists (locked up-next or anything in either queue). */

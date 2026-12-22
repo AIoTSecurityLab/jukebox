@@ -1,10 +1,18 @@
 "use client";
-import type { NowPlaying } from "@/lib/types";
+import type { NowPlaying, SkipVoteState } from "@/lib/types";
 import { AlbumArt, Avatar } from "./Avatar";
 import { formatDuration } from "./format";
 import { useProgress } from "./useJukebox";
 
-export function NowPlayingCard({ now }: { now: NowPlaying | null }) {
+interface SkipProps {
+  /** Votes for the current track (ignored if they belong to another track). */
+  votes: SkipVoteState | null;
+  meId: string;
+  busy: boolean;
+  onToggle: (uri: string, voted: boolean) => void;
+}
+
+export function NowPlayingCard({ now, skip }: { now: NowPlaying | null; skip?: SkipProps }) {
   const progress = useProgress(now);
   if (!now) {
     return (
@@ -29,6 +37,7 @@ export function NowPlayingCard({ now }: { now: NowPlaying | null }) {
           <p className="line-clamp-1 text-sm text-zinc-300" title={now.artist}>
             {now.artist}
           </p>
+          {!now.entry && now.fallback && <p className="mt-1 text-xs text-zinc-400">🎧 House playlist · request a song to take over</p>}
           {now.entry && (
             <p className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400">
               <Avatar src={now.entry.submittedByAvatar} name={now.entry.submittedByName} size={16} />
@@ -45,6 +54,39 @@ export function NowPlayingCard({ now }: { now: NowPlaying | null }) {
         <span>{formatDuration(progress)}</span>
         <span>{formatDuration(now.durationMs)}</span>
       </div>
+      {skip && <SkipVote now={now} {...skip} />}
     </section>
+  );
+}
+
+function SkipVote({ now, votes, meId, busy, onToggle }: SkipProps & { now: NowPlaying }) {
+  const current = votes?.uri === now.uri ? votes : null;
+  if (!votes) return null; // vote-to-skip is off
+  const count = current?.voters.length ?? 0;
+  const needed = current?.needed ?? votes.needed;
+  const voted = !!current?.voters.includes(meId);
+  const pct = Math.min(100, (count / Math.max(1, needed)) * 100);
+  return (
+    <div className="mt-3 flex items-center gap-3">
+      <button
+        type="button"
+        disabled={busy}
+        aria-pressed={voted}
+        onClick={() => onToggle(now.uri, voted)}
+        className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+          voted ? "border-red-400 bg-red-500/20 text-red-200" : "border-white/15 text-zinc-300 hover:border-red-400/60 hover:text-red-200"
+        }`}
+      >
+        {voted ? "✕ Voted to skip" : "⏭ Vote to skip"}
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="h-1 overflow-hidden rounded-full bg-white/10">
+          <div className="h-full rounded-full bg-red-400 transition-[width] duration-300" style={{ width: `${pct}%` }} />
+        </div>
+        <p className="mt-1 font-mono text-[11px] text-zinc-500">
+          {count}/{needed} votes to skip
+        </p>
+      </div>
+    </div>
   );
 }

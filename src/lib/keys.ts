@@ -13,6 +13,12 @@ export function keys(eventId: string = env.eventId) {
     nowPlaying: `${p}:now_playing`, // STRING(JSON) – latest player snapshot
     current: `${p}:current`, // STRING(JSON) – jukebox entry we last started + when
     transitionLock: `${p}:transition_lock`, // STRING – serializes track starts
+    userCounts: `${p}:user_counts`, // HASH  – userId -> tracks waiting in the queues
+    skipVotes: (uri: string) => `${p}:skip:${uri}`, // SET of user ids voting to skip that track
+    online: `${p}:online`, // SET   – signed-in user ids with an open socket
+    leaderboard: `${p}:leaderboard`, // STRING(JSON) – cached top DJs / top track
+    settle: `${p}:settle`, // STRING(PX) – ignore stale player reads while it exists
+    skipDone: (uri: string) => `${p}:skip_done:${uri}`, // STRING(EX) – a vote-skip already fired
     rateLimit: (userId: string) => `rl:${eventId}:${userId}`, // ZSET of add timestamps
   };
 }
