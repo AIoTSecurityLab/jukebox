@@ -1,4 +1,7 @@
+import { logAdmin, songLabel } from "@/lib/audit";
+import { keys } from "@/lib/keys";
 import { getUpNext, moveEntry, publishState, removeEntry, type MoveAction } from "@/lib/queue";
+import { redis } from "@/lib/redis";
 import { removeUpNext } from "@/lib/playback";
 import { jsonError, requireAdmin } from "@/lib/session";
 
@@ -12,9 +15,11 @@ export async function DELETE(req: Request, ctx: RouteContext<"/api/admin/queue/[
   if (admin instanceof Response) return admin;
   const { entryId } = await ctx.params;
 
-  if ((await getUpNext())?.entryId === entryId) {
+  const upNext = await getUpNext();
+  if (upNext?.entryId === entryId) {
     switch (await removeUpNext(entryId)) {
       case "removed":
+        await logAdmin(admin, "queue.remove", `Removed up next ${songLabel(upNext)} (added by ${upNext.submittedByName})`);
         return Response.json({ removed: true });
       case "locked":
         return jsonError(409, "This track is already in Spotify's queue and is locked. Use Skip when it comes on.");
@@ -25,11 +30,25 @@ export async function DELETE(req: Request, ctx: RouteContext<"/api/admin/queue/[
     }
   }
 
+  const meta = await entryMeta(entryId);
   const removed = await removeEntry(entryId);
   if (!removed) return jsonError(404, "Entry not found");
   await publishState();
+  if (meta) await logAdmin(admin, "queue.remove", `Removed ${songLabel(meta)} (added by ${meta.submittedByName})`);
   return Response.json({ removed: true });
 }
+
+async function entryMeta(entryId: string) {
+  const [title, artist, submittedByName] = await redis.hmget(keys().track(entryId), "title", "artist", "submittedByName");
+  return title && artist ? { title, artist, submittedByName: submittedByName ?? "someone" } : null;
+}
+
+const MOVE_LOG: Record<MoveAction, string> = {
+  promote: "Promoted to organizer picks:",
+  demote: "Moved to the community queue:",
+  up: "Moved up:",
+  down: "Moved down:",
+};
 
 const ACTIONS: MoveAction[] = ["promote", "demote", "up", "down"];
 
@@ -49,5 +68,7 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/queue/[e
   if (res === "not_found") return jsonError(404, "That track isn't waiting in the queue any more");
   if (res === "edge") return Response.json({ moved: false });
   await publishState();
+  const meta = await entryMeta(entryId);
+  if (meta) await logAdmin(admin, `queue.${action}`, `${MOVE_LOG[action as MoveAction]} ${songLabel(meta)}`);
   return Response.json({ moved: true });
 }

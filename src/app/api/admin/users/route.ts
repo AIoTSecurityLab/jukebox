@@ -16,6 +16,7 @@ export async function GET(req: Request) {
       role: true,
       isBanned: true,
       tracksSubmitted: true,
+      timeoutUntil: true,
       createdAt: true,
       accounts: { where: { providerId: "discord" }, select: { accountId: true } },
     },

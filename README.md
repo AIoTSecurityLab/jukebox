@@ -68,6 +68,11 @@ npm run selftest     # integration tests for the queue engine (real Redis + Post
 * **Vote-to-Skip:** Attendees can vote to skip the current song; it skips once a configurable share of the signed-in people with the app open agree (default 30%).
 * **Fallback Playlist:** When the queue runs dry the worker plays an organizer-chosen playlist on shuffle instead of Spotify autoplay. New requests take over as soon as they're added.
 * **"You're Up Next" Alerts & Leaderboard:** Submitters get a toast when their song is locked in; the projector shows tonight's top DJs and the most-upvoted song.
+* **Recently Played:** A tab for attendees and admins listing what the jukebox played, with "Open in Spotify" links. Admins can clear it (the replay cooldown still applies).
+* **Search Badges:** Results that can't be requested show why (playing now, up next, in queue, played N min ago, explicit, too long). Blocked tracks are hidden from search.
+* **Timeouts:** Admins can stop someone requesting songs for 10 min to 2 h without banning them. The user sees a countdown and can still vote.
+* **Activity Log:** Every admin action (skip, pause, remove, reorder, ban, timeout, role change, reset, settings, Spotify connect) is recorded and shown live in the admin console.
+* **Save to Spotify & CSV Export:** Admins can save the night's play history as a Spotify playlist (each song once, in play order) and download the play history and leaderboard as CSV.
 * **Admin Queue Tools:** Reorder organizer picks, promote community songs to play first (or demote them), and block artists or words from search and requests. Once a song is in Spotify's own queue it's locked and can't be removed.
 
 ---

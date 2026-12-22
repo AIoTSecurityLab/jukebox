@@ -8,6 +8,7 @@ import { api } from "./format";
 import { Header } from "./Header";
 import { NowPlayingCard } from "./NowPlayingCard";
 import { QueueList } from "./QueueList";
+import { RecentlyPlayed } from "./RecentlyPlayed";
 import { SearchPanel } from "./SearchPanel";
 import { Toast, type ToastMsg } from "./Toast";
 import { useJukebox } from "./useJukebox";
@@ -16,7 +17,8 @@ export function AttendeeApp({ user }: { user: AppUser }) {
   const router = useRouter();
   const [limits, setLimits] = useState<RateLimitStatus | null>(null);
   const [toast, setToast] = useState<ToastMsg>(null);
-  const { state, now, connected } = useJukebox({
+  const [tab, setTab] = useState<"queue" | "history">("queue");
+  const { state, now, connected, historyVersion } = useJukebox({
     onKicked: async () => {
       await authClient.signOut().catch(() => {});
       router.replace("/?error=banned");
@@ -66,8 +68,33 @@ export function AttendeeApp({ user }: { user: AppUser }) {
       <Header user={user} title={state?.eventName ?? "Jukebox"} connected={connected} />
       <div className="space-y-6">
         <NowPlayingCard now={now} skip={state ? { votes: state.skipVotes, meId: user.id, busy: skipBusy, onToggle: toggleSkip } : undefined} />
-        <SearchPanel isAdmin={user.role === "admin"} limits={limits} onLimits={setLimits} onMessage={message} />
-        {state ? <QueueList state={state} meId={user.id} onError={(text) => message({ kind: "error", text })} /> : <p className="text-sm text-zinc-500">Connecting…</p>}
+        <SearchPanel isAdmin={user.role === "admin"} limits={limits} onLimits={setLimits} onMessage={message} timeoutUntil={user.timeoutUntil} />
+        <div className="flex gap-1 rounded-xl bg-white/5 p-1 text-sm" role="tablist">
+          {(
+            [
+              ["queue", `Queue${state ? ` (${state.total + (state.upNext ? 1 : 0)})` : ""}`],
+              ["history", "Recently played"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              onClick={() => setTab(id)}
+              className={`flex-1 rounded-lg px-3 py-2 font-medium transition ${tab === id ? "bg-white text-black" : "text-zinc-400 hover:text-white"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {tab === "history" ? (
+          <RecentlyPlayed nowUri={now?.uri ?? null} version={historyVersion} onMessage={message} />
+        ) : state ? (
+          <QueueList state={state} meId={user.id} onError={(text) => message({ kind: "error", text })} />
+        ) : (
+          <p className="text-sm text-zinc-500">Connecting…</p>
+        )}
       </div>
       <Toast msg={toast} onDone={clearToast} />
     </div>

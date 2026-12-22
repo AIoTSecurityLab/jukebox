@@ -99,6 +99,36 @@ export interface EventConfig {
   hideAdminsFromLeaderboard: boolean;
   /** Epoch ms; the leaderboard only counts plays after this. */
   leaderboardResetAt: number | null;
+  /** Epoch ms; "Recently played" only lists plays after this. */
+  historyClearedAt: number | null;
+}
+
+/** Why a search result can't be requested right now (shown as a badge). */
+export type UnavailableReason = "playing" | "up_next" | "queued" | "recent" | "explicit" | "too_long";
+export interface Unavailable {
+  reason: UnavailableReason;
+  label: string;
+}
+export type SearchResult = SpotifyTrackSummary & { unavailable?: Unavailable };
+
+export interface HistoryItem {
+  id: string;
+  uri: string;
+  title: string;
+  artist: string;
+  art: string | null;
+  source: QueueSource;
+  votes: number;
+  submittedByName: string | null;
+  playedAt: number;
+}
+
+export interface AdminActionItem {
+  id: string;
+  adminName: string;
+  action: string;
+  summary: string;
+  createdAt: number;
 }
 
 export interface RateLimitStatus {
@@ -114,4 +144,6 @@ export type BusMessage =
   | { type: "state"; state: JukeboxState }
   | { type: "now"; now: NowPlaying | null }
   | { type: "kick"; userId: string }
-  | { type: "users"; userId?: string; all?: boolean };
+  | { type: "users"; userId?: string; all?: boolean }
+  | { type: "history" }
+  | { type: "log" };

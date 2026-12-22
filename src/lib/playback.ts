@@ -14,7 +14,7 @@ import {
   skipToNext,
   type PlayerSnapshot,
 } from "./spotify";
-import type { Leaderboard, NowPlaying, QueueEntry } from "./types";
+import type { EventConfig, Leaderboard, NowPlaying, QueueEntry } from "./types";
 
 /**
  * The web queue is the source of truth. Only the single locked "up next"
@@ -85,6 +85,7 @@ async function logPlay(entry: QueueEntry) {
         trackUri: entry.uri,
         title: entry.title,
         artist: entry.artist,
+        art: entry.art,
         source: entry.source,
         votes: entry.votes,
         submittedById: submitter?.id ?? null,
@@ -102,13 +103,7 @@ async function logPlay(entry: QueueEntry) {
  */
 export async function refreshLeaderboard() {
   const cfg = await getEventConfig();
-  const where: Prisma.PlayHistoryWhereInput = {
-    eventId: env.eventId,
-    source: "user",
-    submittedById: { not: null },
-    ...(cfg.leaderboardResetAt ? { queuedAt: { gt: new Date(cfg.leaderboardResetAt) } } : {}),
-    ...(cfg.hideAdminsFromLeaderboard ? { submittedBy: { role: { not: "admin" } } } : {}),
-  };
+  const where = leaderboardWhere(cfg);
   const groups = await prisma.playHistory.groupBy({
     by: ["submittedById"],
     where,
@@ -117,6 +112,24 @@ export async function refreshLeaderboard() {
     orderBy: [{ _count: { submittedById: "desc" } }, { _sum: { votes: "desc" } }],
     take: 5,
   });
+  return storeLeaderboard(groups, where);
+}
+
+/** Plays that count toward the ranking (community picks since the last reset, admins optionally hidden). */
+export function leaderboardWhere(cfg: EventConfig): Prisma.PlayHistoryWhereInput {
+  return {
+    eventId: env.eventId,
+    source: "user",
+    submittedById: { not: null },
+    ...(cfg.leaderboardResetAt ? { queuedAt: { gt: new Date(cfg.leaderboardResetAt) } } : {}),
+    ...(cfg.hideAdminsFromLeaderboard ? { submittedBy: { role: { not: "admin" } } } : {}),
+  };
+}
+
+async function storeLeaderboard(
+  groups: { submittedById: string | null; _count: { _all: number }; _sum: { votes: number | null } }[],
+  where: Prisma.PlayHistoryWhereInput,
+) {
   const ids = groups.map((g) => g.submittedById!);
   const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, discordUsername: true, image: true } });
   const byId = new Map(users.map((u) => [u.id, u]));

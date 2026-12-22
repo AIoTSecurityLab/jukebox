@@ -1,3 +1,4 @@
+import { logAdmin } from "@/lib/audit";
 import { publish } from "@/lib/bus";
 import { prisma } from "@/lib/prisma";
 import { getSnapshot, publishState, removeEntry } from "@/lib/queue";
@@ -28,6 +29,7 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/users/[u
     }
     await publish({ type: "kick", userId });
   }
+  await logAdmin(admin, banned ? "user.ban" : "user.unban", `${banned ? "Banned" : "Unbanned"} ${target.discordUsername ?? target.name}`);
   await publish({ type: "users" });
   return Response.json({ id: userId, isBanned: banned });
 }

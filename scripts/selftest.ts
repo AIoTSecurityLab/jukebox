@@ -32,6 +32,7 @@ async function main() {
     blockedTerms: [],
     hideAdminsFromLeaderboard: false,
     leaderboardResetAt: null,
+    historyClearedAt: null,
   };
   const track = (n: number) => ({
     id: `track${n}xxxxxxxx`,

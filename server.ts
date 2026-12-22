@@ -123,6 +123,12 @@ async function main() {
         if (msg.userId) io.to(`user:${msg.userId}`).emit("me:changed");
         if (msg.all) io.emit("limits:changed");
         break;
+      case "history":
+        io.emit("history:changed");
+        break;
+      case "log":
+        io.to("admins").emit("log:changed");
+        break;
     }
   });
 

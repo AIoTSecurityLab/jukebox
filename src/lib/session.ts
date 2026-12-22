@@ -8,6 +8,8 @@ export interface AppUser {
   image: string | null;
   role: "admin" | "user";
   discordUsername: string | null;
+  /** Epoch ms until which the user can't request songs, or null. */
+  timeoutUntil: number | null;
 }
 
 /**
@@ -19,10 +21,11 @@ export async function getCurrentUser(h?: Headers): Promise<AppUser | null> {
   if (!session) return null;
   const u = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { id: true, name: true, image: true, role: true, isBanned: true, discordUsername: true },
+    select: { id: true, name: true, image: true, role: true, isBanned: true, discordUsername: true, timeoutUntil: true },
   });
   if (!u || u.isBanned) return null;
-  return { id: u.id, name: u.name, image: u.image, role: u.role === "admin" ? "admin" : "user", discordUsername: u.discordUsername };
+  const timeoutUntil = u.timeoutUntil && u.timeoutUntil.getTime() > Date.now() ? u.timeoutUntil.getTime() : null;
+  return { id: u.id, name: u.name, image: u.image, role: u.role === "admin" ? "admin" : "user", discordUsername: u.discordUsername, timeoutUntil };
 }
 
 export function jsonError(status: number, error: string, extra: Record<string, unknown> = {}) {

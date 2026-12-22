@@ -9,6 +9,10 @@ interface Options {
   onUsersChanged?: () => void;
   /** An admin reset request limits: re-read your own. */
   onLimitsChanged?: () => void;
+  /** "Recently played" was cleared. */
+  onHistoryChanged?: () => void;
+  /** Admin activity log has a new entry (admins only). */
+  onLogChanged?: () => void;
 }
 
 /** Live queue state over Socket.io. The server pushes a full snapshot on connect and on every change. */
@@ -16,6 +20,9 @@ export function useJukebox(opts: Options = {}) {
   const [state, setState] = useState<JukeboxState | null>(null);
   const [now, setNow] = useState<NowPlaying | null>(null);
   const [connected, setConnected] = useState(false);
+  // Bumped on bus events, so any component can refetch (even ones mounted later).
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const [logVersion, setLogVersion] = useState(0);
 
   useEffect(() => {
     const socket: Socket = io({ path: "/socket.io/", transports: ["websocket", "polling"] });
@@ -30,13 +37,21 @@ export function useJukebox(opts: Options = {}) {
     socket.on("me:changed", () => opts.onMeChanged?.());
     socket.on("users:changed", () => opts.onUsersChanged?.());
     socket.on("limits:changed", () => opts.onLimitsChanged?.());
+    socket.on("history:changed", () => {
+      setHistoryVersion((v) => v + 1);
+      opts.onHistoryChanged?.();
+    });
+    socket.on("log:changed", () => {
+      setLogVersion((v) => v + 1);
+      opts.onLogChanged?.();
+    });
     return () => {
       socket.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { state, now, connected };
+  return { state, now, connected, historyVersion, logVersion };
 }
 
 /**

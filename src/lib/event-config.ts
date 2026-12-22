@@ -19,6 +19,7 @@ export async function getEventConfig(eventId: string = env.eventId): Promise<Eve
     blockedTerms: e.blockedTerms,
     hideAdminsFromLeaderboard: e.hideAdminsFromLeaderboard,
     leaderboardResetAt: e.leaderboardResetAt?.getTime() ?? null,
+    historyClearedAt: e.historyClearedAt?.getTime() ?? null,
   };
 }
 
@@ -50,7 +51,7 @@ const LIMITS = {
 
 /** Validates and applies a partial config update from the admin console. */
 export async function updateEventConfig(input: Record<string, unknown>): Promise<EventConfig> {
-  const data: Partial<Omit<EventConfig, "id" | "leaderboardResetAt">> = {};
+  const data: Partial<Omit<EventConfig, "id" | "leaderboardResetAt" | "historyClearedAt">> = {};
   for (const [field, [min, max]] of Object.entries(LIMITS) as [keyof typeof LIMITS, readonly [number, number]][]) {
     if (input[field] === undefined) continue;
     const n = Number(input[field]);

@@ -16,6 +16,9 @@ export const HOST_SCOPES = [
   "user-read-playback-state",
   "user-modify-playback-state",
   "user-read-currently-playing",
+  // Saving the night's play history as a playlist.
+  "playlist-modify-private",
+  "playlist-modify-public",
 ];
 const SEARCH_TTL_SEC = 300;
 const TRACK_TTL_SEC = 3600;
@@ -188,7 +191,15 @@ export async function disconnectHost() {
 
 export async function getHostStatus() {
   const h = await prisma.spotifyHost.findUnique({ where: { id: "host" } });
-  return h ? { connected: true as const, displayName: h.displayName ?? h.spotifyUserId, connectedAt: h.connectedAt } : { connected: false as const };
+  if (!h) return { connected: false as const };
+  const granted = new Set((h.scope ?? "").split(" "));
+  return {
+    connected: true as const,
+    displayName: h.displayName ?? h.spotifyUserId,
+    connectedAt: h.connectedAt,
+    // Accounts connected before playlist saving existed must reconnect once.
+    canSavePlaylist: granted.has("playlist-modify-private") && granted.has("playlist-modify-public"),
+  };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -303,4 +314,17 @@ export async function pausePlayback() {
 
 export async function skipToNext() {
   await hostApi("/me/player/next", { method: "POST" });
+}
+
+/** Creates a playlist on the host account and fills it (100 tracks per request). */
+export async function savePlaylist(opts: { name: string; description: string; isPublic: boolean; uris: string[] }) {
+  const res = await hostApi("/me/playlists", {
+    method: "POST",
+    body: JSON.stringify({ name: opts.name, description: opts.description, public: opts.isPublic }),
+  });
+  const playlist = (await res.json()) as { id: string; external_urls?: { spotify?: string } };
+  for (let i = 0; i < opts.uris.length; i += 100) {
+    await hostApi(`/playlists/${playlist.id}/items`, { method: "POST", body: JSON.stringify({ uris: opts.uris.slice(i, i + 100) }) });
+  }
+  return { id: playlist.id, url: playlist.external_urls?.spotify ?? `https://open.spotify.com/playlist/${playlist.id}` };
 }

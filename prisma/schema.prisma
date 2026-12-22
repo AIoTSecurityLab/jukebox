@@ -27,10 +27,12 @@ model User {
   isBanned        Boolean @default(false)
   discordUsername String?
   tracksSubmitted Int     @default(0)
+  timeoutUntil    DateTime? // can't request songs until then (softer than a ban)
 
   sessions Session[]
   accounts Account[]
   plays    PlayHistory[]
+  adminActions AdminAction[]
 
   @@map("user")
 }
@@ -102,10 +104,12 @@ model Event {
   blockedTerms       String[] @default([]) // lowercase words blocked in title/artist/album
   hideAdminsFromLeaderboard Boolean   @default(false) // keep organizers out of the top-DJ ranking
   leaderboardResetAt        DateTime? // ranking only counts plays after this
+  historyClearedAt          DateTime? // "Recently played" only lists plays after this
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  plays PlayHistory[]
+  plays        PlayHistory[]
+  adminActions AdminAction[]
 }
 
 /// Audit log of every track the worker hands to Spotify.
@@ -117,6 +121,7 @@ model PlayHistory {
   trackUri      String
   title         String
   artist        String
+  art           String?
   source        String // "admin" | "user"
   votes         Int      @default(0)
   submittedById String?
@@ -124,6 +129,21 @@ model PlayHistory {
   queuedAt      DateTime @default(now())
 
   @@index([eventId, queuedAt])
+}
+
+/// Audit log of admin actions (skip, remove, ban, reset, settings, …).
+model AdminAction {
+  id        String   @id @default(cuid())
+  eventId   String
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  adminId   String?
+  admin     User?    @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  adminName String // kept even if the admin account is deleted
+  action    String // e.g. "skip", "queue.remove", "user.ban"
+  summary   String // human-readable, e.g. "Removed “Song” by Artist"
+  createdAt DateTime @default(now())
+
+  @@index([eventId, createdAt])
 }
 
 /// OAuth tokens for the venue's Spotify host account (single row, id = "host").

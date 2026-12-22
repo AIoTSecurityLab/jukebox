@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { logAdmin } from "@/lib/audit";
 import { env } from "@/lib/env";
 import { requireAdmin } from "@/lib/session";
 import { connectHost } from "@/lib/spotify";
@@ -18,7 +19,8 @@ export async function GET(req: Request) {
   if (!code || !expected || url.searchParams.get("state") !== expected) return back("invalid_state");
 
   try {
-    await connectHost(code);
+    const me = await connectHost(code);
+    await logAdmin(user, "spotify.connect", `Connected Spotify account ${me.display_name ?? me.id}`);
     return back("connected");
   } catch (err) {
     console.error("[spotify:callback]", err);

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { RateLimitStatus, SpotifyTrackSummary } from "@/lib/types";
+import type { RateLimitStatus, SearchResult, UnavailableReason } from "@/lib/types";
 import { AlbumArt } from "./Avatar";
 import { api, formatCountdown, formatDuration } from "./format";
 import { useTicker } from "./useJukebox";
@@ -10,12 +10,23 @@ interface Props {
   limits: RateLimitStatus | null;
   onLimits: (l: RateLimitStatus) => void;
   onMessage: (msg: { kind: "ok" | "error"; text: string }) => void;
+  /** Epoch ms until which this user is timed out by an admin. */
+  timeoutUntil?: number | null;
 }
 
-export function SearchPanel({ isAdmin, limits, onLimits, onMessage }: Props) {
+const BADGE: Record<UnavailableReason, string> = {
+  playing: "bg-amber-400/15 text-amber-300",
+  up_next: "bg-amber-400/15 text-amber-300",
+  queued: "bg-sky-400/15 text-sky-300",
+  recent: "bg-white/10 text-zinc-300",
+  explicit: "bg-red-500/15 text-red-300",
+  too_long: "bg-red-500/15 text-red-300",
+};
+
+export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil }: Props) {
   const [q, setQ] = useState("");
-  const [results, setResults] = useState<SpotifyTrackSummary[]>([]);
-  const [hidden, setHidden] = useState(0);
+  const [results, setResults] = useState<SearchResult[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
   const [target, setTarget] = useState<"admin" | "user">("admin");
@@ -37,7 +48,7 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage }: Props) {
         if (!res.ok) onMessage({ kind: "error", text: data.error ?? "Search failed" });
         else {
           setResults(data.tracks);
-          setHidden(data.hidden ?? 0);
+          setNotice(data.notice ?? null);
         }
       } catch (err) {
         if ((err as Error).name !== "AbortError") onMessage({ kind: "error", text: "Search failed" });
@@ -52,8 +63,10 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage }: Props) {
   const shown = active ? results : [];
   const cooldownMs = limits?.nextSlotAt && t ? limits.nextSlotAt - t : 0;
   const coolingDown = !isAdmin && cooldownMs > 0;
+  const timeoutMs = !isAdmin && timeoutUntil && t ? timeoutUntil - t : 0;
+  const timedOut = timeoutMs > 0;
 
-  async function add(track: SpotifyTrackSummary) {
+  async function add(track: SearchResult) {
     setAdding(track.id);
     const res = await api<{ error?: string; limits?: RateLimitStatus; target?: string }>("/api/queue", {
       method: "POST",
@@ -97,6 +110,12 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage }: Props) {
         </div>
       )}
 
+      {timedOut && (
+        <p className="rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+          ⏳ An organizer gave you a timeout. You can request songs again in {formatCountdown(timeoutMs)}. You can still vote.
+        </p>
+      )}
+
       <div className="relative">
         <input
           type="search"
@@ -113,7 +132,7 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage }: Props) {
       {shown.length > 0 && (
         <ul className="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/10 bg-black/40">
           {shown.map((r) => (
-            <li key={r.id} className="flex items-center gap-3 p-2 pr-3">
+            <li key={r.id} className={`flex items-center gap-3 p-2 pr-3 ${r.unavailable ? "opacity-70" : ""}`}>
               <AlbumArt src={r.art} size={44} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
@@ -123,10 +142,14 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage }: Props) {
                 <p className="truncate text-xs text-zinc-400">
                   {r.artist} · {formatDuration(r.durationMs)}
                 </p>
+                {r.unavailable && (
+                  <span className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${BADGE[r.unavailable.reason]}`}>{r.unavailable.label}</span>
+                )}
               </div>
               <button
                 type="button"
-                disabled={adding !== null || coolingDown}
+                disabled={adding !== null || coolingDown || timedOut || !!r.unavailable || (!!notice && !isAdmin)}
+                title={r.unavailable?.label}
                 onClick={() => add(r)}
                 className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -136,7 +159,7 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage }: Props) {
           ))}
         </ul>
       )}
-      {active && hidden > 0 && <p className="text-xs text-zinc-500">{hidden} result(s) hidden by event rules (too long or explicit).</p>}
+      {active && notice && !timedOut && <p className="text-xs text-amber-300">{notice}</p>}
     </section>
   );
 }

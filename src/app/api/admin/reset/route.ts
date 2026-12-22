@@ -1,3 +1,4 @@
+import { logAdmin } from "@/lib/audit";
 import { publish } from "@/lib/bus";
 import { env } from "@/lib/env";
 import { refreshLeaderboard } from "@/lib/playback";
@@ -6,8 +7,8 @@ import { publishState } from "@/lib/queue";
 import { redis } from "@/lib/redis";
 import { jsonError, requireAdmin } from "@/lib/session";
 
-type Target = "leaderboard" | "rate_limits" | "track_counts";
-const TARGETS: Target[] = ["leaderboard", "rate_limits", "track_counts"];
+type Target = "leaderboard" | "rate_limits" | "track_counts" | "history";
+const TARGETS: Target[] = ["leaderboard", "rate_limits", "track_counts", "history"];
 
 /**
  * Admin resets. Body: { target }
@@ -15,6 +16,8 @@ const TARGETS: Target[] = ["leaderboard", "rate_limits", "track_counts"];
  *                replay cooldown still works)
  *  rate_limits:  everyone gets their full request allowance back
  *  track_counts: zero every user's "tracks submitted" counter
+ *  history:      clear "Recently played" (rows are kept for the replay
+ *                cooldown, the CSV export and the Spotify playlist)
  */
 export async function POST(req: Request) {
   const admin = await requireAdmin(req);
@@ -27,6 +30,7 @@ export async function POST(req: Request) {
       await prisma.event.update({ where: { id: env.eventId }, data: { leaderboardResetAt: new Date() } });
       await refreshLeaderboard();
       await publishState();
+      await logAdmin(admin, "reset.leaderboard", "Reset the leaderboard");
       return Response.json({ ok: true, message: "Leaderboard reset. Rankings start fresh from now" });
 
     case "rate_limits": {
@@ -39,13 +43,21 @@ export async function POST(req: Request) {
       } while (cursor !== "0");
       // Signed-in clients re-read /api/me, which refreshes their cooldown timer.
       await publish({ type: "users", all: true });
+      await logAdmin(admin, "reset.rate_limits", `Reset request limits (${cleared} user${cleared === 1 ? "" : "s"})`);
       return Response.json({ ok: true, message: `Request limits reset for ${cleared} user${cleared === 1 ? "" : "s"}` });
     }
 
     case "track_counts": {
       const { count } = await prisma.user.updateMany({ where: { tracksSubmitted: { gt: 0 } }, data: { tracksSubmitted: 0 } });
       await publish({ type: "users" });
+      await logAdmin(admin, "reset.track_counts", `Reset track counts (${count} user${count === 1 ? "" : "s"})`);
       return Response.json({ ok: true, message: `Track counts reset for ${count} user${count === 1 ? "" : "s"}` });
     }
+
+    case "history":
+      await prisma.event.update({ where: { id: env.eventId }, data: { historyClearedAt: new Date() } });
+      await publish({ type: "history" });
+      await logAdmin(admin, "reset.history", "Cleared Recently played");
+      return Response.json({ ok: true, message: "Recently played cleared" });
   }
 }

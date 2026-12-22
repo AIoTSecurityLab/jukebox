@@ -1,15 +1,16 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import type { AppUser } from "@/lib/session";
-import type { EventConfig, Leaderboard } from "@/lib/types";
+import type { AdminActionItem, EventConfig, Leaderboard } from "@/lib/types";
 import { Avatar } from "./Avatar";
 import { api } from "./format";
 import { Header } from "./Header";
 import { NowPlayingCard } from "./NowPlayingCard";
 import { QueueList } from "./QueueList";
+import { RecentlyPlayed } from "./RecentlyPlayed";
 import { SearchPanel } from "./SearchPanel";
 import { Toast, type ToastMsg } from "./Toast";
-import { useJukebox } from "./useJukebox";
+import { useJukebox, useTicker } from "./useJukebox";
 
 interface AdminUserRow {
   id: string;
@@ -20,10 +21,11 @@ interface AdminUserRow {
   role: string;
   isBanned: boolean;
   tracksSubmitted: number;
+  timeoutUntil: string | null;
   createdAt: string;
 }
 
-type Tab = "queue" | "users" | "settings";
+type Tab = "queue" | "history" | "users" | "activity" | "settings";
 
 const SPOTIFY_NOTICES: Record<string, ToastMsg> = {
   connected: { kind: "ok", text: "Spotify host account connected", id: 1 },
@@ -49,7 +51,7 @@ export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNo
     if (r.ok) setUsers(r.data.users);
   }, []);
 
-  const { state, now, connected } = useJukebox({
+  const { state, now, connected, historyVersion, logVersion } = useJukebox({
     onUsersChanged: loadUsers,
     onMeChanged: () => location.reload(),
   });
@@ -62,11 +64,13 @@ export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNo
     <div className="mx-auto w-full max-w-5xl px-4 pb-24">
       <Header user={user} title={`${state?.eventName ?? "Jukebox"} · Admin`} connected={connected} />
 
-      <div className="mb-6 flex gap-1 rounded-xl bg-white/5 p-1 text-sm">
+      <div className="mb-6 flex gap-1 overflow-x-auto rounded-xl bg-white/5 p-1 text-sm">
         {(
           [
             ["queue", "Queue & playback"],
+            ["history", "Recently played"],
             ["users", `Users (${users.length})`],
+            ["activity", "Activity"],
             ["settings", "Event settings"],
           ] as [Tab, string][]
         ).map(([id, label]) => (
@@ -74,7 +78,7 @@ export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNo
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`flex-1 rounded-lg px-3 py-2 font-medium transition ${tab === id ? "bg-white text-black" : "text-zinc-400 hover:text-white"}`}
+            className={`flex-1 whitespace-nowrap rounded-lg px-3 py-2 font-medium transition ${tab === id ? "bg-white text-black" : "text-zinc-400 hover:text-white"}`}
           >
             {label}
           </button>
@@ -91,6 +95,10 @@ export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNo
           <div className="min-w-0">{state ? <QueueList state={state} meId={user.id} canRemove onError={(text) => message({ kind: "error", text })} /> : <p className="text-sm text-zinc-500">Connecting…</p>}</div>
         </div>
       )}
+
+      {tab === "history" && <RecentlyPlayed nowUri={now?.uri ?? null} version={historyVersion} admin onMessage={message} />}
+
+      {tab === "activity" && <ActivityLog version={logVersion} />}
 
       {tab === "users" && <UsersTable users={users} meId={user.id} onChanged={loadUsers} onMessage={message} />}
 
@@ -160,6 +168,18 @@ function UsersTable({
     onChanged();
   }
 
+  const [timeoutFor, setTimeoutFor] = useState<Record<string, number>>({});
+  const timeoutOpts = [10, 30, 60, 120];
+  const now = useTicker(15_000); // re-render so expired timeouts drop off
+
+  async function timeout(u: AdminUserRow, minutes: number) {
+    setBusy(u.id);
+    const r = await api<{ error?: string }>(`/api/admin/users/${u.id}/timeout`, { method: "PATCH", body: JSON.stringify({ minutes }) });
+    setBusy(null);
+    onMessage(r.ok ? { kind: "ok", text: minutes ? `${u.name} timed out for ${minutes} min` : `${u.name}'s timeout ended` } : { kind: "error", text: r.data.error ?? "Timeout failed" });
+    onChanged();
+  }
+
   const f = filter.toLowerCase();
   const rows = users.filter((u) => !f || u.name.toLowerCase().includes(f) || u.discordUsername?.toLowerCase().includes(f) || u.discordId?.includes(f));
 
@@ -204,6 +224,11 @@ function UsersTable({
                   ) : (
                     <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${u.role === "admin" ? "bg-fuchsia-500/15 text-fuchsia-300" : "bg-white/10 text-zinc-300"}`}>{u.role}</span>
                   )}
+                  {!u.isBanned && u.timeoutUntil && new Date(u.timeoutUntil).getTime() > now && (
+                    <span className="ml-1 whitespace-nowrap rounded bg-amber-400/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
+                      ⏳ until {new Date(u.timeoutUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  )}
                 </td>
                 <td className="px-3 py-2 text-right font-mono text-zinc-300">{u.tracksSubmitted}</td>
                 <td className="px-3 py-2">
@@ -217,6 +242,30 @@ function UsersTable({
                         <button type="button" disabled={busy === u.id} onClick={() => call(u.id, "role", { role: "admin" }, `${u.name} is now an admin`)} className="rounded-md border border-fuchsia-400/30 px-2 py-1 text-xs text-fuchsia-300 hover:bg-fuchsia-500/10 disabled:opacity-50">
                           Promote
                         </button>
+                      ))}
+                    {u.id !== meId && u.role !== "admin" && !u.isBanned &&
+                      (u.timeoutUntil && new Date(u.timeoutUntil).getTime() > now ? (
+                        <button type="button" disabled={busy === u.id} onClick={() => timeout(u, 0)} className="rounded-md border border-amber-400/30 px-2 py-1 text-xs text-amber-300 hover:bg-amber-500/10 disabled:opacity-50">
+                          End timeout
+                        </button>
+                      ) : (
+                        <span className="flex overflow-hidden rounded-md border border-amber-400/30">
+                          <select
+                            aria-label={`Timeout length for ${u.name}`}
+                            value={timeoutFor[u.id] ?? 30}
+                            onChange={(e) => setTimeoutFor({ ...timeoutFor, [u.id]: Number(e.target.value) })}
+                            className="bg-transparent px-1 text-xs text-amber-200 focus:outline-none [&>option]:bg-zinc-900"
+                          >
+                            {timeoutOpts.map((m) => (
+                              <option key={m} value={m}>
+                                {m < 60 ? `${m}m` : `${m / 60}h`}
+                              </option>
+                            ))}
+                          </select>
+                          <button type="button" disabled={busy === u.id} onClick={() => timeout(u, timeoutFor[u.id] ?? 30)} className="border-l border-amber-400/30 px-2 py-1 text-xs text-amber-300 hover:bg-amber-500/10 disabled:opacity-50">
+                            Timeout
+                          </button>
+                        </span>
                       ))}
                     {u.id !== meId && u.role !== "admin" && (
                       <button
@@ -363,9 +412,9 @@ function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
 }
 
 function SpotifyPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
-  const [status, setStatus] = useState<{ connected: boolean; displayName?: string } | null>(null);
+  const [status, setStatus] = useState<{ connected: boolean; displayName?: string; canSavePlaylist?: boolean } | null>(null);
   const load = useCallback(() => {
-    api<{ connected: boolean; displayName?: string }>("/api/admin/spotify").then((r) => r.ok && setStatus(r.data));
+    api<{ connected: boolean; displayName?: string; canSavePlaylist?: boolean }>("/api/admin/spotify").then((r) => r.ok && setStatus(r.data));
   }, []);
   useEffect(load, [load]);
 
@@ -379,6 +428,11 @@ function SpotifyPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
           <p className="text-sm text-zinc-200">
             Connected as <span className="font-semibold text-white">{status.displayName}</span>. The worker controls this account&apos;s active device.
           </p>
+          {!status.canSavePlaylist && (
+            <p className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+              Reconnect once to allow &ldquo;Save tonight&apos;s playlist to Spotify&rdquo;. This account was connected before playlist access was added.
+            </p>
+          )}
           <div className="flex gap-2">
             <a href="/api/spotify/connect" className="rounded-lg border border-white/10 px-3 py-2 text-sm text-zinc-200 hover:bg-white/10">
               Reconnect
@@ -489,6 +543,52 @@ function ResetPanel({ onMessage, onDone }: { onMessage: (m: { kind: "ok" | "erro
           </button>
         </div>
       ))}
+    </section>
+  );
+}
+
+/** Who did what, newest first. Refreshes live when any admin acts. */
+function ActivityLog({ version }: { version: number }) {
+  const [actions, setActions] = useState<AdminActionItem[] | null>(null);
+  const [filter, setFilter] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    api<{ actions: AdminActionItem[] }>("/api/admin/log").then((r) => live && r.ok && setActions(r.data.actions));
+    return () => {
+      live = false;
+    };
+  }, [version]);
+
+  const f = filter.toLowerCase();
+  const rows = (actions ?? []).filter((a) => !f || a.summary.toLowerCase().includes(f) || a.adminName.toLowerCase().includes(f) || a.action.includes(f));
+
+  return (
+    <section className="space-y-3">
+      <input
+        type="search"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+        placeholder="Filter by admin, action or song…"
+        className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-amber-400/60 focus:outline-none"
+      />
+      {actions === null ? (
+        <p className="text-sm text-zinc-500">Loading…</p>
+      ) : rows.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-white/10 p-6 text-center text-sm text-zinc-500">{actions.length ? "No actions match." : "No admin actions yet."}</p>
+      ) : (
+        <ol className="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/10">
+          {rows.map((a) => (
+            <li key={a.id} className="flex items-baseline gap-3 px-3 py-2 text-sm">
+              <time className="w-28 shrink-0 font-mono text-xs text-zinc-500" dateTime={new Date(a.createdAt).toISOString()}>
+                {new Date(a.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+              </time>
+              <span className="w-28 shrink-0 truncate font-medium text-fuchsia-300">{a.adminName}</span>
+              <span className="min-w-0 flex-1 text-zinc-200">{a.summary}</span>
+            </li>
+          ))}
+        </ol>
+      )}
     </section>
   );
 }
