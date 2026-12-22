@@ -1,5 +1,4 @@
 import { hasQueuedTrack, startNextTrack } from "@/lib/playback";
-import { getUpNext } from "@/lib/queue";
 import { jsonError, requireAdmin } from "@/lib/session";
 import { pausePlayback, resumePlayback, skipToNext, SpotifyError } from "@/lib/spotify";
 
@@ -12,13 +11,8 @@ export async function POST(req: Request) {
     if (action === "play") await resumePlayback();
     else if (action === "pause") await pausePlayback();
     else if (action === "skip") {
-      // Skip goes to the next track in the *web* queue.
-      const upNext = await getUpNext();
-      if (upNext?.queuedOnSpotify) {
-        // It's already next in Spotify's queue: let Spotify move to it (the worker adopts it).
-        await skipToNext();
-        return Response.json({ ok: true, playing: { title: upNext.title, artist: upNext.artist } });
-      }
+      // Skip goes to the next track in the *web* queue. If up next is already in
+      // Spotify's queue, startNextTrack skips forward to it (never plays it twice).
       if (await hasQueuedTrack()) {
         const started = await startNextTrack();
         if (!started) return jsonError(409, "A track change is already in progress, try again in a second");

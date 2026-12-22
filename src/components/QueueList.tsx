@@ -47,7 +47,13 @@ export function QueueList({ state, meId, canRemove, onError }: Props) {
 
       {state.upNext && (
         <ul>
-          <Row entry={state.upNext} badge={<Badge tone="amber">🔒 Up next</Badge>} onRemove={canRemove ? () => remove(state.upNext!) : undefined} busy={busy === state.upNext.entryId} />
+          <Row
+            entry={state.upNext}
+            badge={<Badge tone="amber">{state.upNext.queuedOnSpotify ? "🔒 Up next · in Spotify queue" : "🔒 Up next"}</Badge>}
+            // Once it's in Spotify's queue it can't be taken back out, so it's locked.
+            onRemove={canRemove && !state.upNext.queuedOnSpotify ? () => remove(state.upNext!) : undefined}
+            busy={busy === state.upNext.entryId}
+          />
         </ul>
       )}
 

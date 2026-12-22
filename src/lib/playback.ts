@@ -3,7 +3,7 @@ import { keys } from "./keys";
 import { prisma } from "./prisma";
 import { getUpNext, popNext, publishState, setNowPlaying, setUpNext } from "./queue";
 import { redis } from "./redis";
-import { addToSpotifyQueue, playNow, type PlayerSnapshot } from "./spotify";
+import { addToSpotifyQueue, playNow, setRepeatOff, skipToNext, type PlayerSnapshot } from "./spotify";
 import type { NowPlaying, QueueEntry } from "./types";
 
 /**
@@ -12,7 +12,21 @@ import type { NowPlaying, QueueEntry } from "./types";
  * Spotify transitions to it naturally and its crossfade setting applies.
  * Everything else (skips, idle starts, fallbacks) is started directly with
  * `PUT /me/player/play`.
+ *
+ * Invariant: a track that is already in Spotify's queue is never started with
+ * `playNow` (that would leave the queued copy behind and Spotify would play the
+ * song a second time). It is reached with `skipToNext` instead.
  */
+
+/** Ignore stale player reads for this long after we change track. */
+export const SETTLE_MS = 5000;
+/** Give up skipping towards a queued up-next after this many tries and play it directly. */
+const MAX_SKIP_ATTEMPTS = 3;
+
+/** Spotify may relink a track to a different URI for the market; match either. */
+export function isSameTrack(player: Pick<PlayerSnapshot, "uri" | "linkedFromUri"> | null, uri: string | undefined) {
+  return !!player && !!uri && (player.uri === uri || player.linkedFromUri === uri);
+}
 
 export interface CurrentTrack {
   entry: QueueEntry;
@@ -93,6 +107,9 @@ async function withTransitionLock<T>(fn: () => Promise<T>): Promise<T | null> {
 async function markStarted(entry: QueueEntry, player?: PlayerSnapshot) {
   const clean: QueueEntry = { ...entry };
   delete clean.queuedOnSpotify;
+  delete clean.lockedDuring;
+  delete clean.skipSentAt;
+  delete clean.skipAttempts;
   await setUpNext(null);
   await setCurrent({ entry: clean, startedAt: Date.now() });
   await setNowPlaying(
@@ -110,12 +127,16 @@ async function markStarted(entry: QueueEntry, player?: PlayerSnapshot) {
  * votes) and append it to Spotify's queue. If Spotify refuses, the entry stays
  * locked with queuedOnSpotify=false and pushUpNextToSpotify() retries.
  */
-export async function lockUpNext(): Promise<QueueEntry | null> {
+export async function lockUpNext(playingUri: string): Promise<QueueEntry | null> {
   return withTransitionLock(async () => {
     if (await getUpNext()) return null;
+    // A track was just started (e.g. admin skip raced this tick): the caller's
+    // "time remaining" belonged to the previous track, so don't lock yet.
+    const current = await getCurrent();
+    if (current && Date.now() - current.startedAt < SETTLE_MS) return null;
     const entry = await popNext();
     if (!entry) return null;
-    await setUpNext({ ...entry, queuedOnSpotify: false });
+    await setUpNext({ ...entry, queuedOnSpotify: false, lockedDuring: playingUri });
     await publishState();
     console.log(`[playback] locked up next: ${entry.title} — ${entry.artist} (${entry.source})`);
     await pushUpNextToSpotify();
@@ -133,17 +154,46 @@ export async function pushUpNextToSpotify(): Promise<boolean> {
   return true;
 }
 
+/** Worker retry of a failed push, serialized with removals and track changes. */
+export async function retryUpNextPush(): Promise<boolean> {
+  return (await withTransitionLock(pushUpNextToSpotify)) ?? false;
+}
+
+export type RemoveUpNextResult = "removed" | "locked" | "busy" | "not_up_next";
+
+/**
+ * Removes the up-next entry, unless it's already in Spotify's queue: Spotify
+ * has no API to take it back out, so from then on it's locked and will play.
+ * Runs under the transition lock so it can't race the push to Spotify.
+ */
+export async function removeUpNext(entryId: string): Promise<RemoveUpNextResult> {
+  const res = await withTransitionLock(async (): Promise<RemoveUpNextResult> => {
+    const upNext = await getUpNext();
+    if (upNext?.entryId !== entryId) return "not_up_next";
+    if (upNext.queuedOnSpotify) return "locked";
+    await setUpNext(null);
+    await publishState();
+    return "removed";
+  });
+  return res ?? "busy";
+}
+
 /** Spotify reached our queued up-next track on its own (crossfade path). */
 export async function adoptUpNext(player: PlayerSnapshot): Promise<QueueEntry | null> {
   return withTransitionLock(async () => {
     const upNext = await getUpNext();
-    if (!upNext || upNext.uri !== player.uri) return null;
+    if (!upNext?.queuedOnSpotify || !isSameTrack(player, upNext.uri)) return null;
     await markStarted(upNext, player);
     console.log(`[playback] Spotify started up next: ${upNext.title}`);
     return upNext;
   });
 }
 
+/**
+ * Moves playback to the next jukebox track now. If the up-next entry is
+ * already in Spotify's queue we skip forward to it (the worker adopts it once
+ * Spotify reports it); otherwise it is started directly.
+ */
 export async function startNextTrack(): Promise<QueueEntry | null> {
   return withTransitionLock(async () => {
     let entry = await getUpNext();
@@ -152,7 +202,17 @@ export async function startNextTrack(): Promise<QueueEntry | null> {
       if (!entry) return null;
       await setUpNext(entry); // keep it safe until Spotify accepts it
     }
+
+    if (entry.queuedOnSpotify && (entry.skipAttempts ?? 0) < MAX_SKIP_ATTEMPTS) {
+      const attempts = (entry.skipAttempts ?? 0) + 1;
+      await setUpNext({ ...entry, skipSentAt: Date.now(), skipAttempts: attempts });
+      await skipToNext();
+      console.log(`[playback] skipping forward to queued ${entry.title} (attempt ${attempts})`);
+      return entry;
+    }
+
     await playNow(entry.uri);
+    await setRepeatOff().catch((err) => console.warn("[playback] could not turn repeat off", err?.message));
     await markStarted(entry);
     console.log(`[playback] started ${entry.title} — ${entry.artist} (${entry.source})`);
     return entry;

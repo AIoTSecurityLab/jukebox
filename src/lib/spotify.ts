@@ -87,6 +87,8 @@ interface RawTrack {
   duration_ms: number;
   explicit: boolean;
   is_playable?: boolean;
+  /** Set when Spotify relinked the track for the market; holds the URI we asked for. */
+  linked_from?: { uri: string };
   artists: { name: string }[];
   album: { name: string; images: { url: string; width: number | null }[] };
 }
@@ -241,10 +243,12 @@ export interface PlayerSnapshot {
   durationMs: number;
   progressMs: number;
   isPlaying: boolean;
+  /** Original URI when Spotify relinked the track (so it differs from what we queued). */
+  linkedFromUri?: string | null;
 }
 
 export async function getCurrentlyPlaying(): Promise<PlayerSnapshot | null> {
-  const res = await hostApi("/me/player/currently-playing?additional_types=track");
+  const res = await hostApi("/me/player/currently-playing?additional_types=track&market=from_token");
   if (res.status === 204) return null;
   const body = (await res.json()) as { is_playing: boolean; progress_ms: number | null; item: RawTrack | null };
   if (!body?.item) return null;
@@ -257,6 +261,7 @@ export async function getCurrentlyPlaying(): Promise<PlayerSnapshot | null> {
     durationMs: t.durationMs,
     progressMs: body.progress_ms ?? 0,
     isPlaying: body.is_playing,
+    linkedFromUri: body.item.linked_from?.uri ?? null,
   };
 }
 
@@ -267,6 +272,11 @@ export async function addToSpotifyQueue(uri: string) {
 
 export async function playNow(uri: string) {
   await hostApi("/me/player/play", { method: "PUT", body: JSON.stringify({ uris: [uri] }) });
+}
+
+/** Repeat must be off, or a single-track `playNow` context loops forever. */
+export async function setRepeatOff() {
+  await hostApi("/me/player/repeat?state=off", { method: "PUT" });
 }
 
 export async function resumePlayback() {

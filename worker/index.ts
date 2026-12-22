@@ -11,11 +11,23 @@
  *    idle, the worker starts the next entry directly.
  *  - Admin "Skip" uses Spotify "next" when up next is already queued there,
  *    otherwise it starts the next web-queue track directly.
+ *  - If Spotify moves to some other track while our up next is queued (stale
+ *    or hand-queued items ahead of it), the worker skips forward to it.
  */
 import { publish } from "../src/lib/bus";
 import { getEventConfig } from "../src/lib/event-config";
 import { env } from "../src/lib/env";
-import { adoptUpNext, getCurrent, hasQueuedTrack, lockUpNext, pushUpNextToSpotify, startNextTrack, toNowPlaying } from "../src/lib/playback";
+import {
+  adoptUpNext,
+  getCurrent,
+  hasQueuedTrack,
+  isSameTrack,
+  lockUpNext,
+  retryUpNextPush,
+  SETTLE_MS,
+  startNextTrack,
+  toNowPlaying,
+} from "../src/lib/playback";
 import { prisma } from "../src/lib/prisma";
 import { getNowPlaying, getUpNext, publishState, setNowPlaying } from "../src/lib/queue";
 import { redis } from "../src/lib/redis";
@@ -25,11 +37,9 @@ const POLL_MS = Number(process.env.WORKER_POLL_MS ?? 3000);
 const LOCK_MS = Number(process.env.WORKER_LOCK_MS ?? 15000);
 /** Start the next track when this little of the current one is left. */
 const END_MS = Number(process.env.WORKER_END_MS ?? 1500);
-/** Ignore stale player reads for this long after we start a track. */
-const SETTLE_MS = 5000;
 
 let running = true;
-let last: { uri: string; remainingMs: number } | null = null;
+let last: { uri: string; remainingMs: number; progressMs: number } | null = null;
 let lastWarn = "";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -73,13 +83,36 @@ async function tick(): Promise<number> {
   }
 
   const current = await getCurrent();
-  const settling = !!current && Date.now() - current.startedAt < SETTLE_MS;
-  const remaining = player ? player.durationMs - player.progressMs : 0;
   let upNext = await getUpNext();
+  const now = Date.now();
+  const settling =
+    (!!current && now - current.startedAt < SETTLE_MS) || (!!upNext?.skipSentAt && now - upNext.skipSentAt < SETTLE_MS);
+  const remaining = player ? player.durationMs - player.progressMs : 0;
 
   // 1. Spotify reached the up-next track we queued (crossfade path).
-  if (player && upNext?.queuedOnSpotify && player.uri === upNext.uri) {
-    if (await adoptUpNext(player)) {
+  if (player && upNext?.queuedOnSpotify && isSameTrack(player, upNext.uri)) {
+    // The same song can be queued again while it's playing: then only adopt it
+    // once Spotify has actually restarted it (progress jumped back).
+    const alreadyPlaying = upNext.lockedDuring === player.uri || isSameTrack(player, current?.entry.uri);
+    const restarted = !!last && last.uri === player.uri && player.progressMs + 3000 < last.progressMs;
+    if ((!alreadyPlaying || restarted) && (await adoptUpNext(player))) {
+      last = null;
+      return 1000;
+    }
+  }
+
+  // 1b. Spotify moved to a track that is neither ours nor what was playing when
+  // we locked up next: something sits ahead of our track in Spotify's queue
+  // (or it was dropped). Skip forward to it instead of drifting off.
+  if (
+    player &&
+    !settling &&
+    upNext?.queuedOnSpotify &&
+    !isSameTrack(player, upNext.uri) &&
+    !isSameTrack(player, upNext.lockedDuring) &&
+    !isSameTrack(player, current?.entry.uri)
+  ) {
+    if (await tryStartNext(`Spotify played "${player.title}" instead of up next`)) {
       last = null;
       return 1000;
     }
@@ -88,7 +121,7 @@ async function tick(): Promise<number> {
   // 2. Lock the next pick ~15s before the end and queue it on Spotify.
   if (player && player.isPlaying && !settling && remaining <= LOCK_MS && !upNext) {
     try {
-      await lockUpNext(); // broadcasts the locked state itself
+      await lockUpNext(player.uri); // broadcasts the locked state itself
     } catch (err) {
       if (err instanceof SpotifyError && err.status === 404) warnOnce("Could not queue on Spotify: no active device.");
       else throw err;
@@ -97,7 +130,7 @@ async function tick(): Promise<number> {
   } else if (upNext && !upNext.queuedOnSpotify && player?.isPlaying && remaining > END_MS) {
     // Retry a queue push that failed earlier.
     try {
-      await pushUpNextToSpotify();
+      await retryUpNextPush();
       upNext = await getUpNext();
     } catch (err) {
       if (!(err instanceof SpotifyError && err.status === 404)) throw err;
@@ -110,7 +143,7 @@ async function tick(): Promise<number> {
     const idle = !player || (!player.isPlaying && player.progressMs === 0);
     const endingNow = !spotifyHasIt && !!player && player.isPlaying && remaining <= END_MS;
     const endedBetweenPolls =
-      !spotifyHasIt && !!player && !!last && last.remainingMs <= LOCK_MS && player.uri !== last.uri && player.uri !== current?.entry.uri;
+      !spotifyHasIt && !!player && !!last && last.remainingMs <= LOCK_MS && player.uri !== last.uri && !isSameTrack(player, current?.entry.uri);
 
     const reason = idle ? "player idle" : endingNow ? "track ending" : endedBetweenPolls ? "track ended" : null;
     if (reason && (await tryStartNext(reason))) {
@@ -121,15 +154,15 @@ async function tick(): Promise<number> {
 
   // Broadcast the player state, attributed to the jukebox entry if it's ours.
   const previous = await getNowPlaying();
-  if (!(settling && player && current && player.uri !== current.entry.uri)) {
-    const entry = player && current && player.uri === current.entry.uri ? current.entry : null;
-    const now = player ? toNowPlaying(player, entry) : null;
-    await setNowPlaying(now);
-    if (previous?.uri !== now?.uri) await publishState();
-    else await publish({ type: "now", now });
+  if (!(settling && player && current && !isSameTrack(player, current.entry.uri))) {
+    const entry = current && isSameTrack(player, current.entry.uri) ? current.entry : null;
+    const np = player ? toNowPlaying(player, entry) : null;
+    await setNowPlaying(np);
+    if (previous?.uri !== np?.uri) await publishState();
+    else await publish({ type: "now", now: np });
   }
 
-  last = player ? { uri: player.uri, remainingMs: remaining } : null;
+  last = player ? { uri: player.uri, remainingMs: remaining, progressMs: player.progressMs } : null;
 
   if (player?.isPlaying && remaining <= LOCK_MS + POLL_MS) return remaining <= END_MS + 3000 ? 500 : 1000;
   return POLL_MS;

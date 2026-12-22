@@ -25,6 +25,12 @@ export interface QueueEntry extends SpotifyTrackSummary {
   voters: string[];
   /** Up-next only: already appended to Spotify's own queue (for crossfade). */
   queuedOnSpotify?: boolean;
+  /** Up-next only: URI that was playing when this entry was locked (not "foreign"). */
+  lockedDuring?: string;
+  /** Up-next only: when we last asked Spotify to skip forward to it. */
+  skipSentAt?: number;
+  /** Up-next only: how many times we've skipped forward trying to reach it. */
+  skipAttempts?: number;
 }
 
 export interface NowPlaying {
