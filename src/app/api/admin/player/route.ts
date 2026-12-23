@@ -28,6 +28,9 @@ export async function POST(req: Request) {
     } else return jsonError(400, "Unknown action");
     return Response.json({ ok: true });
   } catch (err) {
+    if (err instanceof SpotifyError && err.status === 429) {
+      return jsonError(503, `Spotify is rate limiting us. Try again in ${err.retryAfterSec ?? 5}s.`, { retryAfterSec: err.retryAfterSec });
+    }
     if (err instanceof SpotifyError) {
       const hint = err.status === 404 ? "No active Spotify device. Open Spotify on the venue machine and press play once." : err.message;
       return jsonError(err.status === 412 ? 412 : 502, hint);

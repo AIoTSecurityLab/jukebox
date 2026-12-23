@@ -214,10 +214,20 @@ async function main() {
     let delay = POLL_MS;
     try {
       delay = await tick();
+      if (lastWarn === "rate_limited") {
+        console.log("[worker] Spotify rate limit cleared");
+        lastWarn = "";
+      }
     } catch (err) {
       if (err instanceof SpotifyError && err.status === 429) {
-        delay = (err.retryAfterSec ?? 5) * 1000;
-        console.warn(`[worker] Spotify rate limited, backing off ${delay}ms`);
+        // The shared cooldown (set by whichever process got the 429) keeps
+        // everyone off Spotify; re-check at least every 30s so a long
+        // Retry-After doesn't leave the worker asleep past it.
+        const waitSec = err.retryAfterSec ?? 5;
+        delay = Math.min(waitSec, 30) * 1000 + 250;
+        // One log line per cooldown, not one per re-check.
+        if (lastWarn !== "rate_limited") console.warn(`[worker] Spotify rate limited (Retry-After ${waitSec}s). Playback control paused until the cooldown clears.`);
+        lastWarn = "rate_limited";
       } else {
         console.error("[worker] tick failed", err);
         delay = 5000;

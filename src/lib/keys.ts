@@ -29,3 +29,7 @@ export const TRACK_CACHE_PREFIX = "spotify:track:";
 export const CLIENT_TOKEN_KEY = "spotify:client_token";
 export const HOST_TOKEN_KEY = "spotify:host_token";
 export const HOST_REFRESH_LOCK = "spotify:host_token:lock";
+/** STRING(PX) – set after a Spotify 429; every process skips Spotify calls while it exists. */
+export const SPOTIFY_COOLDOWN_KEY = "spotify:cooldown";
+/** STRING counter per 30s window – catalog (search/track) calls made by the whole app. */
+export const CATALOG_BUDGET_PREFIX = "spotify:catalog_budget:";

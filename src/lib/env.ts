@@ -41,4 +41,12 @@ export const env = {
   get spotifyMarket() {
     return process.env.SPOTIFY_MARKET || "US";
   },
+  /**
+   * Max uncached catalog calls (search + track lookups) per 30s, app-wide.
+   * Spotify rate-limits per app, so this keeps headroom for the playback worker.
+   */
+  get spotifyCatalogBudget() {
+    const n = Number(process.env.SPOTIFY_CATALOG_BUDGET);
+    return Number.isFinite(n) && n > 0 ? n : 60;
+  },
 };

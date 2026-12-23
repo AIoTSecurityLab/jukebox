@@ -41,6 +41,9 @@ async function handle(req: Request, direction: "up" | "down") {
       return Response.json({ skipped: !!result, votes, needed });
     } catch (err) {
       await redis.del(k.skipDone(uri));
+      if (err instanceof SpotifyError && err.status === 429) {
+        return jsonError(503, "Spotify is busy, the skip will go through on the next vote", { retryAfterSec: err.retryAfterSec });
+      }
       if (err instanceof SpotifyError) return jsonError(502, "Couldn't skip on Spotify right now");
       throw err;
     }

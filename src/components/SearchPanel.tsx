@@ -14,6 +14,14 @@ interface Props {
   timeoutUntil?: number | null;
 }
 
+/**
+ * Recent responses by normalized query, so backspacing or retyping doesn't
+ * re-fetch. Kept short because availability badges (queued, playing…) change.
+ */
+const CLIENT_CACHE_MS = 30_000;
+const searchCache = new Map<string, { at: number; tracks: SearchResult[]; notice: string | null }>();
+const cacheKey = (q: string) => q.toLowerCase().trim().replace(/\s+/g, " ");
+
 const BADGE: Record<UnavailableReason, string> = {
   playing: "bg-amber-400/15 text-amber-300",
   up_next: "bg-amber-400/15 text-amber-300",
@@ -31,13 +39,29 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil
   const [adding, setAdding] = useState<string | null>(null);
   const [target, setTarget] = useState<"admin" | "user">("admin");
   const abortRef = useRef<AbortController | null>(null);
+  /** While Spotify is rate limiting us, don't send searches (it only extends the limit). */
+  const busyUntilRef = useRef(0);
   const t = useTicker(1000);
 
   // Debounced search
   useEffect(() => {
     const query = q.trim();
     if (query.length < 2) return;
+    const key = cacheKey(query);
+    const fresh = () => {
+      const hit = searchCache.get(key);
+      return hit && Date.now() - hit.at < CLIENT_CACHE_MS ? hit : null;
+    };
+    // Cached queries show at once; others wait out the debounce.
     const id = setTimeout(async () => {
+      const hit = fresh();
+      if (hit) {
+        abortRef.current?.abort();
+        setResults(hit.tracks);
+        setNotice(hit.notice);
+        return;
+      }
+      if (Date.now() < busyUntilRef.current) return;
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
@@ -45,8 +69,13 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil
       try {
         const res = await fetch(`/api/spotify/search?q=${encodeURIComponent(query)}`, { signal: ac.signal });
         const data = await res.json();
-        if (!res.ok) onMessage({ kind: "error", text: data.error ?? "Search failed" });
+        if (res.status === 503 && data.retryAfterSec) {
+          busyUntilRef.current = Date.now() + data.retryAfterSec * 1000;
+          onMessage({ kind: "error", text: `${data.error ?? "Spotify is busy"} (about ${data.retryAfterSec}s)` });
+        } else if (!res.ok) onMessage({ kind: "error", text: data.error ?? "Search failed" });
         else {
+          searchCache.set(key, { at: Date.now(), tracks: data.tracks, notice: data.notice ?? null });
+          if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value!);
           setResults(data.tracks);
           setNotice(data.notice ?? null);
         }
@@ -55,7 +84,7 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil
       } finally {
         if (abortRef.current === ac) setLoading(false);
       }
-    }, 350);
+    }, fresh() ? 0 : 350);
     return () => clearTimeout(id);
   }, [q, onMessage]);
 
@@ -75,6 +104,8 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil
     setAdding(null);
     if (res.data.limits) onLimits(res.data.limits);
     if (res.ok) {
+      // Badges are now out of date (this track is queued, the user's count changed).
+      searchCache.clear();
       onMessage({ kind: "ok", text: `Added “${track.title}”${res.data.target === "admin" ? " to organizer picks" : ""}` });
       setQ("");
     } else {

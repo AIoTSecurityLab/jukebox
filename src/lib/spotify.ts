@@ -1,9 +1,11 @@
 import { env } from "./env";
 import {
+  CATALOG_BUDGET_PREFIX,
   CLIENT_TOKEN_KEY,
   HOST_REFRESH_LOCK,
   HOST_TOKEN_KEY,
   SEARCH_CACHE_PREFIX,
+  SPOTIFY_COOLDOWN_KEY,
   TRACK_CACHE_PREFIX,
 } from "./keys";
 import { prisma } from "./prisma";
@@ -20,7 +22,12 @@ export const HOST_SCOPES = [
   "playlist-modify-private",
   "playlist-modify-public",
 ];
-const SEARCH_TTL_SEC = 300;
+/** Search results younger than this are served without asking Spotify. */
+const SEARCH_FRESH_SEC = 30 * 60;
+/** Older results are kept this long as a fallback while Spotify is rate limiting us. */
+const SEARCH_STALE_SEC = 24 * 60 * 60;
+/** How long other requests wait for an identical in-flight search before giving up. */
+const SEARCH_COALESCE_MS = 3000;
 const TRACK_TTL_SEC = 3600;
 
 export class SpotifyError extends Error {
@@ -30,6 +37,56 @@ export class SpotifyError extends Error {
     public retryAfterSec?: number,
   ) {
     super(message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rate limiting. Spotify limits per app (client id) over a rolling 30s window,
+// and every request made while limited extends the ban. So one 429 pauses
+// Spotify calls in every process (web + worker) until Retry-After has passed.
+// ---------------------------------------------------------------------------
+
+const CATALOG_WINDOW_SEC = 30;
+
+/** Retry-After is seconds, but may be an HTTP date; default to 5s if unreadable. */
+function parseRetryAfter(header: string | null): number {
+  if (header) {
+    const n = Number(header);
+    if (Number.isFinite(n) && n >= 0) return Math.max(1, Math.ceil(n));
+    const at = Date.parse(header);
+    if (!Number.isNaN(at)) return Math.max(1, Math.ceil((at - Date.now()) / 1000));
+  }
+  return 5;
+}
+
+/** Throws a 429 without touching Spotify while a shared cooldown is active. */
+async function assertNotCoolingDown() {
+  const ms = await redis.pttl(SPOTIFY_COOLDOWN_KEY);
+  if (ms > 0) throw new SpotifyError(429, "Spotify rate limit cooldown", Math.ceil(ms / 1000));
+}
+
+async function startCooldown(sec: number, path: string) {
+  await redis.set(SPOTIFY_COOLDOWN_KEY, path, "PX", sec * 1000);
+  console.warn(`[spotify] 429 on ${path.split("?")[0]}: pausing all Spotify calls for ${sec}s`);
+}
+
+/** Remaining shared cooldown in seconds (0 when Spotify calls are allowed). */
+export async function getSpotifyCooldownSec(): Promise<number> {
+  const ms = await redis.pttl(SPOTIFY_COOLDOWN_KEY);
+  return ms > 0 ? Math.ceil(ms / 1000) : 0;
+}
+
+/**
+ * Crowd-driven catalog calls share a fixed budget per window so a room full of
+ * people typing can't use up the quota the playback worker depends on.
+ */
+async function takeCatalogBudget() {
+  const window = Math.floor(Date.now() / 1000 / CATALOG_WINDOW_SEC);
+  const key = CATALOG_BUDGET_PREFIX + window;
+  const [[, used]] = (await redis.multi().incr(key).expire(key, CATALOG_WINDOW_SEC * 2).exec()) as [[unknown, number]];
+  if (used > env.spotifyCatalogBudget) {
+    const retryAfter = (window + 1) * CATALOG_WINDOW_SEC - Math.floor(Date.now() / 1000);
+    throw new SpotifyError(429, "Catalog request budget used up", Math.max(1, retryAfter));
   }
 }
 
@@ -43,6 +100,9 @@ async function tokenRequest(body: Record<string, string>) {
     headers: { Authorization: basicAuth(), "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(body),
   });
+  if (res.status === 429) {
+    throw new SpotifyError(429, "Spotify token endpoint rate limited", parseRetryAfter(res.headers.get("retry-after")));
+  }
   if (!res.ok) throw new SpotifyError(res.status, `Spotify token request failed: ${await res.text()}`);
   return (await res.json()) as {
     access_token: string;
@@ -53,12 +113,15 @@ async function tokenRequest(body: Record<string, string>) {
 }
 
 async function api(token: string, path: string, init: RequestInit = {}): Promise<Response> {
+  await assertNotCoolingDown();
   const res = await fetch(`${API}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
   });
   if (res.status === 429) {
-    throw new SpotifyError(429, "Spotify rate limit hit", Number(res.headers.get("retry-after") ?? "5"));
+    const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
+    await startCooldown(retryAfter, path);
+    throw new SpotifyError(429, "Spotify rate limit hit", retryAfter);
   }
   if (!res.ok && res.status !== 204) {
     let msg = res.statusText;
@@ -116,26 +179,70 @@ export function normalizeQuery(q: string) {
   return q.toLowerCase().trim().replace(/\s+/g, " ");
 }
 
-/** Cached catalog search. Results are cached unfiltered; callers apply event rules. */
+interface CachedSearch {
+  /** Epoch ms the results were fetched from Spotify. */
+  at: number;
+  tracks: SpotifyTrackSummary[];
+}
+
+async function readSearchCache(key: string): Promise<CachedSearch | null> {
+  const raw = await redis.get(key);
+  if (!raw) return null;
+  const parsed = JSON.parse(raw) as CachedSearch | SpotifyTrackSummary[];
+  // Entries written before the stale fallback existed are bare arrays.
+  return Array.isArray(parsed) ? { at: Date.now(), tracks: parsed } : parsed;
+}
+
+/**
+ * Cached catalog search, shared by every user. Results are cached unfiltered;
+ * callers apply event rules.
+ * - Fresh results (under 30 min old) never touch Spotify.
+ * - Identical searches that miss the cache at the same moment make one Spotify call.
+ * - While Spotify is rate limiting us (or the catalog budget is spent), older
+ *   cached results are served instead of an error.
+ */
 export async function searchTracks(rawQuery: string): Promise<SpotifyTrackSummary[]> {
   const q = normalizeQuery(rawQuery);
   if (!q) return [];
   const cacheKey = SEARCH_CACHE_PREFIX + q;
-  const cached = await redis.get(cacheKey);
-  if (cached) return JSON.parse(cached);
+  const cached = await readSearchCache(cacheKey);
+  if (cached && Date.now() - cached.at < SEARCH_FRESH_SEC * 1000) return cached.tracks;
 
-  const token = await getClientToken();
-  const params = new URLSearchParams({ q, type: "track", limit: "10", market: env.spotifyMarket });
-  const res = await api(token, `/search?${params}`);
-  const body = (await res.json()) as { tracks?: { items: (RawTrack | null)[] } };
-  const tracks = (body.tracks?.items ?? [])
-    .filter((t): t is RawTrack => !!t && t.is_playable !== false)
-    .map(mapTrack);
+  // Only one process fetches a given query; the rest wait for its result.
+  const lockKey = `${cacheKey}:lock`;
+  const gotLock = await redis.set(lockKey, "1", "PX", SEARCH_COALESCE_MS, "NX");
+  if (!gotLock) {
+    const deadline = Date.now() + SEARCH_COALESCE_MS;
+    while (Date.now() < deadline) {
+      await sleep(150);
+      const filled = await readSearchCache(cacheKey);
+      if (filled && filled.at !== cached?.at) return filled.tracks;
+      if (!(await redis.exists(lockKey))) break;
+    }
+  }
 
-  const pipe = redis.pipeline().set(cacheKey, JSON.stringify(tracks), "EX", SEARCH_TTL_SEC);
-  for (const t of tracks) pipe.set(TRACK_CACHE_PREFIX + t.id, JSON.stringify(t), "EX", TRACK_TTL_SEC);
-  await pipe.exec();
-  return tracks;
+  try {
+    await assertNotCoolingDown();
+    await takeCatalogBudget();
+    const token = await getClientToken();
+    const params = new URLSearchParams({ q, type: "track", limit: "10", market: env.spotifyMarket });
+    const res = await api(token, `/search?${params}`);
+    const body = (await res.json()) as { tracks?: { items: (RawTrack | null)[] } };
+    const tracks = (body.tracks?.items ?? [])
+      .filter((t): t is RawTrack => !!t && t.is_playable !== false)
+      .map(mapTrack);
+
+    const entry: CachedSearch = { at: Date.now(), tracks };
+    const pipe = redis.pipeline().set(cacheKey, JSON.stringify(entry), "EX", SEARCH_STALE_SEC);
+    for (const t of tracks) pipe.set(TRACK_CACHE_PREFIX + t.id, JSON.stringify(t), "EX", TRACK_TTL_SEC);
+    await pipe.exec();
+    return tracks;
+  } catch (err) {
+    if (cached && err instanceof SpotifyError && err.status === 429) return cached.tracks;
+    throw err;
+  } finally {
+    if (gotLock) await redis.del(lockKey);
+  }
 }
 
 /** Authoritative track lookup so clients can't spoof duration/explicit flags. */
@@ -143,6 +250,8 @@ export async function getTrack(id: string): Promise<SpotifyTrackSummary | null> 
   if (!/^[A-Za-z0-9]{10,40}$/.test(id)) return null;
   const cached = await redis.get(TRACK_CACHE_PREFIX + id);
   if (cached) return JSON.parse(cached);
+  await assertNotCoolingDown();
+  await takeCatalogBudget();
   const token = await getClientToken();
   try {
     const res = await api(token, `/tracks/${id}?market=${env.spotifyMarket}`);
@@ -324,7 +433,15 @@ export async function savePlaylist(opts: { name: string; description: string; is
   });
   const playlist = (await res.json()) as { id: string; external_urls?: { spotify?: string } };
   for (let i = 0; i < opts.uris.length; i += 100) {
-    await hostApi(`/playlists/${playlist.id}/items`, { method: "POST", body: JSON.stringify({ uris: opts.uris.slice(i, i + 100) }) });
+    const add = () => hostApi(`/playlists/${playlist.id}/items`, { method: "POST", body: JSON.stringify({ uris: opts.uris.slice(i, i + 100) }) });
+    try {
+      await add();
+    } catch (err) {
+      // Don't leave a half-filled playlist over a short rate limit: wait once and retry.
+      if (!(err instanceof SpotifyError && err.status === 429 && (err.retryAfterSec ?? 99) <= 10)) throw err;
+      await sleep((err.retryAfterSec ?? 5) * 1000 + 250);
+      await add();
+    }
   }
   return { id: playlist.id, url: playlist.external_urls?.spotify ?? `https://open.spotify.com/playlist/${playlist.id}` };
 }

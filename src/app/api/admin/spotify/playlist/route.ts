@@ -34,6 +34,9 @@ export async function POST(req: Request) {
     await logAdmin(admin, "playlist.save", `Saved ${uris.length} songs to a ${isPublic ? "public" : "private"} Spotify playlist`);
     return Response.json({ ok: true, url: playlist.url, count: uris.length });
   } catch (err) {
+    if (err instanceof SpotifyError && err.status === 429) {
+      return jsonError(503, `Spotify is rate limiting us. Try again in ${err.retryAfterSec ?? 5}s.`, { retryAfterSec: err.retryAfterSec });
+    }
     if (err instanceof SpotifyError) {
       const hint = err.status === 403 ? "Spotify refused. Reconnect the host account to grant playlist access." : `Spotify error: ${err.message}`;
       return jsonError(502, hint);

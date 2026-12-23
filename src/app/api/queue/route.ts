@@ -33,7 +33,7 @@ export async function POST(req: Request) {
   try {
     track = await getTrack(body.trackId);
   } catch (err) {
-    if (err instanceof SpotifyError && err.status === 429) return jsonError(503, "Spotify is busy, try again shortly");
+    if (err instanceof SpotifyError && err.status === 429) return jsonError(503, "Spotify is busy, try again shortly", { retryAfterSec: err.retryAfterSec });
     throw err;
   }
   if (!track) return jsonError(404, "Track not found");
