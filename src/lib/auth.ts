@@ -57,6 +57,9 @@ export const auth = betterAuth({
       clientSecret: process.env.DISCORD_CLIENT_SECRET ?? "",
       // "identify" + "email" are Better-Auth defaults; we add "guilds" for the server gate.
       scope: ["guilds"],
+      // The default ("none") silently re-approves the browser's current Discord account,
+      // so people could never switch. Always stop on Discord's page, which has "Not you?".
+      prompt: "consent",
       // Fetch the profile ourselves so the guild check happens *before* a user row exists.
       async getUserInfo(token) {
         if (!token.accessToken) return null;

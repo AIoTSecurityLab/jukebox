@@ -23,16 +23,16 @@ export function Header({ user, title, connected }: { user: AppUser; title: strin
             Admin
           </Link>
         )}
+        <Avatar src={user.image} name={user.name} size={26} />
         <button
           type="button"
-          title="Sign out"
           onClick={async () => {
             await authClient.signOut();
             window.location.reload();
           }}
-          className="flex items-center gap-2 text-zinc-400 hover:text-white"
+          className="whitespace-nowrap rounded-md border border-white/10 px-2 py-1 font-medium text-zinc-300 hover:bg-white/10 hover:text-white"
         >
-          <Avatar src={user.image} name={user.name} size={26} />
+          Log out
         </button>
       </nav>
     </header>
