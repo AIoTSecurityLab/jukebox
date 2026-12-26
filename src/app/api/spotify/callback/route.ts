@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { logAdmin } from "@/lib/audit";
 import { env } from "@/lib/env";
 import { requireAdmin } from "@/lib/session";
-import { connectHost } from "@/lib/spotify";
+import { connectHost, SpotifyError } from "@/lib/spotify";
 
 export async function GET(req: Request) {
   const user = await requireAdmin(req);
@@ -23,6 +23,10 @@ export async function GET(req: Request) {
     await logAdmin(user, "spotify.connect", `Connected Spotify account ${me.display_name ?? me.id}`);
     return back("connected");
   } catch (err) {
+    if (err instanceof SpotifyError && err.status === 429) {
+      console.warn(`[spotify:callback] rate limited, retry in ${err.retryAfterSec ?? 5}s`);
+      return back("rate_limited");
+    }
     console.error("[spotify:callback]", err);
     return back("error");
   }

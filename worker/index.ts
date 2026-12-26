@@ -1,7 +1,8 @@
 /**
  * Playback worker: the web queue drives the venue's Spotify player.
  *
- *  - Polls the host's player every few seconds (every 500ms near a transition).
+ *  - Polls the host's player as rarely as it can (see src/lib/poll-delay.ts),
+ *    and sooner when a skip or a first request changes things in Redis.
  *  - ~15s before the current track ends, pops the next entry (organizer picks
  *    first, then most voted), locks it as "up next" so voting on it stops, and
  *    appends it to Spotify's own queue. Spotify then moves to it by itself, so
@@ -33,13 +34,15 @@ import {
   startNextTrack,
   toNowPlaying,
 } from "../src/lib/playback";
+import { keys } from "../src/lib/keys";
+import { nextPollDelay } from "../src/lib/poll-delay";
 import { prisma } from "../src/lib/prisma";
 import { getNowPlaying, getUpNext, publishState, setNowPlaying } from "../src/lib/queue";
 import { redis } from "../src/lib/redis";
 import { getCurrentlyPlaying, SpotifyError, type PlayerSnapshot } from "../src/lib/spotify";
 import type { EventConfig } from "../src/lib/types";
 
-const POLL_MS = Number(process.env.WORKER_POLL_MS ?? 3000);
+const POLL_MS = Number(process.env.WORKER_POLL_MS ?? 10_000);
 const LOCK_MS = Number(process.env.WORKER_LOCK_MS ?? 15000);
 /** Start the next track when this little of the current one is left. */
 const END_MS = Number(process.env.WORKER_END_MS ?? 1500);
@@ -49,6 +52,23 @@ let last: { uri: string; remainingMs: number; progressMs: number } | null = null
 let lastWarn = "";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Local state that makes an early poll worthwhile: a track change or skip, or a first queued song. */
+async function wakeSignal() {
+  const k = keys();
+  const [current, upNext, settling, queued] = await Promise.all([redis.get(k.current), redis.get(k.upNext), isSettling(), hasQueuedTrack()]);
+  return JSON.stringify([current, upNext, settling, queued]);
+}
+
+/** Waits `ms`, or until the web app changes something (checks Redis, not Spotify). */
+async function waitForNextPoll(ms: number) {
+  const until = Date.now() + ms;
+  const before = await wakeSignal();
+  while (running && Date.now() < until) {
+    await sleep(Math.min(1000, Math.max(0, until - Date.now())));
+    if (Date.now() < until && (await wakeSignal()) !== before) return;
+  }
+}
 
 /** Event settings change rarely; don't hit PostgreSQL on every poll. */
 let configCache: { at: number; value: EventConfig } | null = null;
@@ -200,8 +220,15 @@ async function tick(): Promise<number> {
 
   last = player ? { uri: player.uri, remainingMs: remaining, progressMs: player.progressMs } : null;
 
-  if (player?.isPlaying && remaining <= LOCK_MS + POLL_MS) return remaining <= END_MS + 3000 ? 500 : 1000;
-  return POLL_MS;
+  return nextPollDelay({
+    player: player && { isPlaying: player.isPlaying, remainingMs: remaining },
+    settling,
+    queuedOnSpotify: !!upNext?.queuedOnSpotify,
+    startAtEnd: !!cfg.fallbackPlaylist || (await hasQueuedTrack()),
+    pollMs: POLL_MS,
+    lockMs: LOCK_MS,
+    endMs: END_MS,
+  });
 }
 
 async function main() {
@@ -212,8 +239,10 @@ async function main() {
 
   while (running) {
     let delay = POLL_MS;
+    let ok = false;
     try {
       delay = await tick();
+      ok = true;
       if (lastWarn === "rate_limited") {
         console.log("[worker] Spotify rate limit cleared");
         lastWarn = "";
@@ -233,7 +262,9 @@ async function main() {
         delay = 5000;
       }
     }
-    await sleep(delay);
+    // After an error (including a rate limit) wait the full time.
+    if (ok) await waitForNextPoll(delay).catch(() => sleep(1000));
+    else await sleep(delay);
   }
 }
 

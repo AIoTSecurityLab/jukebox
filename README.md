@@ -170,7 +170,7 @@ The vote script rebuilds the score from scratch (it never uses `ZINCRBY`), so fl
 
 The web queue is the source of truth. Only the single locked "up next" track ever goes into Spotify's own queue, so Spotify moves to it by itself and the host's **Crossfade** setting applies.
 
-1. The worker polls `GET /v1/me/player/currently-playing` every 3 s, and every 0.5–1 s near the end of a track.
+1. The worker polls `GET /v1/me/player/currently-playing` every 10 s mid-song, up to every 3 s near the end of a track, and every 15–30 s when paused or idle, to stay clear of Spotify's rate limit. Skips and new requests wake it early (it watches Redis for those, not Spotify).
 2. With ~15 s left (`WORKER_LOCK_MS`), it atomically pops the next entry: the head of `admin_queue` if there is one, otherwise the most-voted, oldest `user_queue` entry. The entry is shown as **🔒 Up next**, votes on it are refused, and it's appended to Spotify's queue (`POST /v1/me/player/queue`).
 3. Spotify crossfades into it. When the worker sees it playing, it becomes Now Playing with its requester, is logged to `PlayHistory`, and is broadcast.
 4. **Fallbacks:**

@@ -4,7 +4,7 @@ import type { AppUser } from "@/lib/session";
 import type { AdminActionItem, EventConfig, Leaderboard } from "@/lib/types";
 import { Avatar } from "./Avatar";
 import { ConfirmButton } from "./ConfirmButton";
-import { api } from "./format";
+import { api, formatCountdown } from "./format";
 import { Header } from "./Header";
 import { NowPlayingCard } from "./NowPlayingCard";
 import { QueueList } from "./QueueList";
@@ -32,6 +32,7 @@ const SPOTIFY_NOTICES: Record<string, ToastMsg> = {
   connected: { kind: "ok", text: "Spotify host account connected", id: 1 },
   denied: { kind: "error", text: "Spotify authorization was cancelled", id: 1 },
   invalid_state: { kind: "error", text: "Spotify authorization expired, try again", id: 1 },
+  rate_limited: { kind: "error", text: "Spotify is rate limiting the app. Try connecting again later.", id: 1 },
   error: { kind: "error", text: "Could not connect Spotify (check server logs)", id: 1 },
 };
 
@@ -428,14 +429,42 @@ function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
 
 function SpotifyPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
   const [status, setStatus] = useState<{ connected: boolean; displayName?: string; canSavePlaylist?: boolean } | null>(null);
+  /** Epoch ms when Spotify allows each kind of call again. */
+  const [limitedUntil, setLimitedUntil] = useState({ player: 0, catalog: 0, account: 0 });
+  const t = useTicker(1000);
   const load = useCallback(() => {
-    api<{ connected: boolean; displayName?: string; canSavePlaylist?: boolean }>("/api/admin/spotify").then((r) => r.ok && setStatus(r.data));
+    api<{ connected: boolean; displayName?: string; canSavePlaylist?: boolean; cooldowns: typeof limitedUntil }>("/api/admin/spotify").then((r) => {
+      if (!r.ok) return;
+      setStatus(r.data);
+      const { player, catalog, account } = r.data.cooldowns;
+      const until = (sec: number) => Date.now() + sec * 1000;
+      setLimitedUntil({ player: until(player), catalog: until(catalog), account: until(account) });
+    });
   }, []);
   useEffect(load, [load]);
+  const paused = (
+    [
+      ["Playback control", limitedUntil.player],
+      ["New searches", limitedUntil.catalog],
+      ["Connecting and saving playlists", limitedUntil.account],
+    ] as const
+  ).filter(([, until]) => t > 0 && until > t);
 
   return (
     <section className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
       <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Spotify host account</h2>
+      {paused.length > 0 && (
+        <div className="rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+          <p>Spotify is limiting this app. Paused for now:</p>
+          <ul className="mt-1 space-y-0.5">
+            {paused.map(([label, until]) => (
+              <li key={label}>
+                {label}: back in about {formatCountdown(until - t)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {status === null ? (
         <p className="text-sm text-zinc-500">Checking…</p>
       ) : status.connected ? (

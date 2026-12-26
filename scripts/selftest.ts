@@ -204,6 +204,26 @@ async function main() {
     assert.equal(await reasonOf("hank", code, t0), "code_invalid");
     pass("a new screen link revokes the old key and its codes");
 
+    // --- Worker polling
+    const { nextPollDelay } = await import("../src/lib/poll-delay");
+    const poll = { settling: false, queuedOnSpotify: false, startAtEnd: true, pollMs: 10_000, lockMs: 15_000, endMs: 1500 };
+    const playing = (remainingMs: number) => ({ isPlaying: true, remainingMs });
+    // Simulate a 3.5 min song: the lock window is never missed and calls stay low.
+    let left = 210_000;
+    let polls = 0;
+    let lockedAt = 0;
+    while (left > poll.endMs) {
+      if (left <= poll.lockMs && !lockedAt) lockedAt = left;
+      left -= nextPollDelay({ ...poll, player: playing(left), queuedOnSpotify: lockedAt > 0 });
+      polls++;
+    }
+    assert.ok(lockedAt > 14_000, `locked with ${lockedAt}ms left`);
+    assert.ok(polls <= 30, `${polls} polls`);
+    assert.equal(nextPollDelay({ ...poll, player: playing(3000) }), 1500);
+    assert.equal(nextPollDelay({ ...poll, player: playing(2100) }), 600);
+    assert.equal(nextPollDelay({ ...poll, player: null, startAtEnd: false }), 30_000);
+    pass(`worker needs only ${polls} polls for a 3.5 min song and still locks the next one on time`);
+
     // --- First-user admin bootstrap race
     const existingAdmins = await prisma.user.count({ where: { role: "admin" } });
     if (existingAdmins === 0) {

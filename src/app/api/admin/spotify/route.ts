@@ -1,11 +1,12 @@
 import { logAdmin } from "@/lib/audit";
 import { requireAdmin } from "@/lib/session";
-import { disconnectHost, getHostStatus } from "@/lib/spotify";
+import { disconnectHost, getHostStatus, getSpotifyCooldowns } from "@/lib/spotify";
 
 export async function GET(req: Request) {
   const admin = await requireAdmin(req);
   if (admin instanceof Response) return admin;
-  return Response.json(await getHostStatus());
+  const [status, cooldowns] = await Promise.all([getHostStatus(), getSpotifyCooldowns()]);
+  return Response.json({ ...status, cooldowns });
 }
 
 export async function DELETE(req: Request) {

@@ -41,9 +41,11 @@ export class SpotifyError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Rate limiting. Spotify limits per app (client id) over a rolling 30s window,
-// and every request made while limited extends the ban. So one 429 pauses
-// Spotify calls in every process (web + worker) until Retry-After has passed.
+// Rate limiting. Spotify answers 429 for two different reasons:
+//  - rate limit: too many requests at once. Pauses every Spotify call.
+//  - quota ("reason": "QUOTA_EXCEEDED"): a longer-term allowance ran out. It is
+//    counted per group of endpoints, so only similar calls are paused.
+// Pauses are shared by every process (web + worker) until Retry-After has passed.
 // ---------------------------------------------------------------------------
 
 const CATALOG_WINDOW_SEC = 30;
@@ -59,21 +61,34 @@ function parseRetryAfter(header: string | null): number {
   return 5;
 }
 
-/** Throws a 429 without touching Spotify while a shared cooldown is active. */
-async function assertNotCoolingDown() {
-  const ms = await redis.pttl(SPOTIFY_COOLDOWN_KEY);
-  if (ms > 0) throw new SpotifyError(429, "Spotify rate limit cooldown", Math.ceil(ms / 1000));
+const SCOPES = ["catalog", "player", "account"] as const;
+export type SpotifyScope = (typeof SCOPES)[number];
+
+/** Our best guess at Spotify's quota groups, which it doesn't publish. */
+function scopeOf(path: string): SpotifyScope {
+  if (/^\/(search|tracks)\b/.test(path)) return "catalog";
+  if (path.startsWith("/me/player")) return "player";
+  return "account"; // profile and playlists
 }
 
-async function startCooldown(sec: number, path: string) {
-  await redis.set(SPOTIFY_COOLDOWN_KEY, path, "PX", sec * 1000);
-  console.warn(`[spotify] 429 on ${path.split("?")[0]}: pausing all Spotify calls for ${sec}s`);
+const scopeKey = (scope: SpotifyScope) => `${SPOTIFY_COOLDOWN_KEY}:${scope}`;
+
+/** Seconds until each kind of Spotify call is allowed again (0 = allowed now). */
+export async function getSpotifyCooldowns(): Promise<Record<SpotifyScope, number>> {
+  const [everything, ...scoped] = await Promise.all([redis.pttl(SPOTIFY_COOLDOWN_KEY), ...SCOPES.map((s) => redis.pttl(scopeKey(s)))]);
+  return Object.fromEntries(SCOPES.map((s, i) => [s, Math.ceil(Math.max(0, everything, scoped[i]) / 1000)])) as Record<SpotifyScope, number>;
 }
 
-/** Remaining shared cooldown in seconds (0 when Spotify calls are allowed). */
-export async function getSpotifyCooldownSec(): Promise<number> {
-  const ms = await redis.pttl(SPOTIFY_COOLDOWN_KEY);
-  return ms > 0 ? Math.ceil(ms / 1000) : 0;
+/** Throws a 429 without touching Spotify while a shared cooldown covers this kind of call. */
+async function assertNotCoolingDown(scope: SpotifyScope) {
+  const sec = (await getSpotifyCooldowns())[scope];
+  if (sec > 0) throw new SpotifyError(429, "Spotify rate limit cooldown", sec);
+}
+
+async function startCooldown(sec: number, path: string, quota: boolean) {
+  const scope = scopeOf(path);
+  await redis.set(quota ? scopeKey(scope) : SPOTIFY_COOLDOWN_KEY, path, "PX", sec * 1000);
+  console.warn(`[spotify] 429 on ${path.split("?")[0]} (${quota ? "quota used up" : "rate limit"}): pausing ${quota ? scope : "all Spotify"} calls for ${sec}s`);
 }
 
 /**
@@ -113,15 +128,17 @@ async function tokenRequest(body: Record<string, string>) {
 }
 
 async function api(token: string, path: string, init: RequestInit = {}): Promise<Response> {
-  await assertNotCoolingDown();
+  await assertNotCoolingDown(scopeOf(path));
   const res = await fetch(`${API}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
   });
   if (res.status === 429) {
     const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
-    await startCooldown(retryAfter, path);
-    throw new SpotifyError(429, "Spotify rate limit hit", retryAfter);
+    const body = (await res.json().catch(() => null)) as { error?: { reason?: string } } | null;
+    const quota = body?.error?.reason === "QUOTA_EXCEEDED";
+    await startCooldown(retryAfter, path, quota);
+    throw new SpotifyError(429, quota ? "Spotify quota used up" : "Spotify rate limit hit", retryAfter);
   }
   if (!res.ok && res.status !== 204) {
     let msg = res.statusText;
@@ -222,7 +239,7 @@ export async function searchTracks(rawQuery: string): Promise<SpotifyTrackSummar
   }
 
   try {
-    await assertNotCoolingDown();
+    await assertNotCoolingDown("catalog");
     await takeCatalogBudget();
     const token = await getClientToken();
     const params = new URLSearchParams({ q, type: "track", limit: "10", market: env.spotifyMarket });
@@ -250,7 +267,7 @@ export async function getTrack(id: string): Promise<SpotifyTrackSummary | null> 
   if (!/^[A-Za-z0-9]{10,40}$/.test(id)) return null;
   const cached = await redis.get(TRACK_CACHE_PREFIX + id);
   if (cached) return JSON.parse(cached);
-  await assertNotCoolingDown();
+  await assertNotCoolingDown("catalog");
   await takeCatalogBudget();
   const token = await getClientToken();
   try {
