@@ -55,7 +55,7 @@ npm run selftest     # integration tests for the queue engine (real Redis + Post
 
 ### Optional: play through Spotify Soloist
 
-[Spotify Soloist](https://developer.spotify.com/documentation/soloist) is Spotify's own headless player. With it, the jukebox controls playback directly on the speaker PC instead of through the Web API, so playback no longer uses up Spotify's request limit. Search still uses the Web API, and there is no crossfade.
+[Spotify Soloist](https://developer.spotify.com/documentation/soloist) is Spotify's own headless player. With it, the jukebox controls playback directly on the speaker PC instead of through the Web API, so playback no longer uses up Spotify's request limit. Crossfade still works. Search still uses the Web API.
 
 On the PC connected to the speakers (needs Node.js 22+ and this repository with `npm install` done):
 

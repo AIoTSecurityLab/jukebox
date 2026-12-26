@@ -564,10 +564,10 @@ function PlaybackPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; t
             ))}
           </div>
           {status.mode === "api" ? (
-            <p className="text-sm text-zinc-400">Controls whichever device the host account is playing on. Supports crossfade, but uses up Spotify&apos;s request limit.</p>
+            <p className="text-sm text-zinc-400">Controls whichever device the host account is playing on. Uses up Spotify&apos;s request limit.</p>
           ) : (
             <>
-              <p className="text-sm text-zinc-400">Controls Spotify Soloist on the speaker PC, without using up Spotify&apos;s request limit. No crossfade. Song search still uses the Web API.</p>
+              <p className="text-sm text-zinc-400">Controls Spotify Soloist on the speaker PC, without using up Spotify&apos;s request limit. Song search still uses the Web API.</p>
               <p className={`rounded-lg border px-3 py-2 text-xs ${status.connected ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" : "border-amber-400/30 bg-amber-400/10 text-amber-200"}`}>
                 {status.connected ? `Speaker PC connected: ${status.deviceName}` : "Speaker PC not connected. Using the Web API until it is."}
               </p>
