@@ -21,11 +21,16 @@ export function keys(eventId: string = env.eventId) {
     skipDone: (uri: string) => `${p}:skip_done:${uri}`, // STRING(EX) – a vote-skip already fired
     screenKey: `${p}:screen_key`, // STRING – secret that pairs /screen and derives the song codes
     codeAttempts: (userId: string) => `${p}:code_attempts:${userId}`, // STRING(EX) – recent song-code tries
+    speakerKey: `${p}:speaker_key`, // STRING – secret the speaker PC helper signs in with
+    speakerReport: `${p}:speaker_report`, // STRING(JSON, PX) – latest state from the speaker PC
     rateLimit: (userId: string) => `rl:${eventId}:${userId}`, // ZSET of add timestamps
   };
 }
 
 export const BUS_CHANNEL = "jukebox:bus";
+/** Commands for the speaker PC: any process publishes, server.ts forwards and stores the reply. */
+export const SPEAKER_CHANNEL = "jukebox:speaker";
+export const SPEAKER_REPLY_PREFIX = "speaker:reply:";
 export const SEARCH_CACHE_PREFIX = "search:";
 export const TRACK_CACHE_PREFIX = "spotify:track:";
 export const CLIENT_TOKEN_KEY = "spotify:client_token";

@@ -2,7 +2,8 @@ import { logAdmin, songLabel } from "@/lib/audit";
 import { getNowPlaying, publishState } from "@/lib/queue";
 import { skipCurrent } from "@/lib/playback";
 import { jsonError, requireAdmin } from "@/lib/session";
-import { pausePlayback, resumePlayback, SpotifyError } from "@/lib/spotify";
+import { pausePlayback, resumePlayback } from "@/lib/player";
+import { SpotifyError } from "@/lib/spotify";
 
 /** Transport controls for the host account. Body: { action: "play" | "pause" | "skip" } */
 export async function POST(req: Request) {

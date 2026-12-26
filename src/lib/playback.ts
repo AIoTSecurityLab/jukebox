@@ -5,15 +5,8 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { getNowPlaying, getUpNext, popNext, publishState, setNowPlaying, setUpNext } from "./queue";
 import { redis } from "./redis";
-import {
-  addToSpotifyQueue,
-  getCurrentlyPlaying,
-  playContext,
-  playNow,
-  setRepeatOff,
-  skipToNext,
-  type PlayerSnapshot,
-} from "./spotify";
+import { addToSpotifyQueue, getCurrentlyPlaying, playContext, playNow, skipToNext } from "./player";
+import type { PlayerSnapshot } from "./spotify";
 import type { EventConfig, Leaderboard, NowPlaying, QueueEntry } from "./types";
 
 /**
@@ -278,7 +271,6 @@ export async function startNextTrack(): Promise<QueueEntry | null> {
     }
 
     await playNow(entry.uri);
-    await setRepeatOff().catch((err) => console.warn("[playback] could not turn repeat off", err?.message));
     await markStarted(entry);
     console.log(`[playback] started ${entry.title} — ${entry.artist} (${entry.source})`);
     return entry;

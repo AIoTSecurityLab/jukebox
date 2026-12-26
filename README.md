@@ -53,6 +53,22 @@ npm run selftest     # integration tests for the queue engine (real Redis + Post
 
 ---
 
+### Optional: play through Spotify Soloist
+
+[Spotify Soloist](https://developer.spotify.com/documentation/soloist) is Spotify's own headless player. With it, the jukebox controls playback directly on the speaker PC instead of through the Web API, so playback no longer uses up Spotify's request limit. Search still uses the Web API, and there is no crossfade.
+
+On the PC connected to the speakers (needs Node.js 22+ and this repository with `npm install` done):
+
+1. Create a [Soloist API key](https://developer.spotify.com/dashboard/soloist), download Soloist, run `soloist setup-api-key`, then keep this running:
+   `soloist --device-name "Jukebox" --ws 127.0.0.1:9090`. Always use `127.0.0.1`: that port has no password.
+2. The first time, pick **Jukebox** in the Spotify app's device list (same network) to pair it. Use the same account that's connected in the admin console.
+3. In **/admin → Event settings → Playback**, choose **Soloist**, click **Copy settings** and save them as `.env.speaker` in this folder.
+4. Run `npm run speaker` and leave it running.
+
+If the speaker PC disconnects, playback goes back to the Web API after about 15 seconds, and returns to Soloist when it reconnects. Soloist builds expire 90 days after they're built, so download a fresh one before an event.
+
+---
+
 ## Core Features
 
 * **Bootstrap First-User Admin & User Management:** The very first user to log in via Discord is automatically promoted to `admin`. From the `/admin` dashboard, admins can view all registered attendees, promote other users to `admin` (or demote them), and ban abusive accounts.
@@ -213,6 +229,9 @@ prisma/schema.prisma      Better-Auth models + Event, PlayHistory, SpotifyHost
 src/lib/redis.ts          Redis client + atomic Lua scripts (add, vote, pop, remove)
 src/lib/queue.ts          Queue engine (scores, snapshots, rate-limit status)
 src/lib/screen-code.ts    Rotating venue-screen code + screen pairing key
+src/lib/player.ts         Playback control: Web API or Soloist
+src/lib/speaker.ts        Link to the speaker PC (state + commands through Redis)
+speaker/                  Helper that runs on the speaker PC next to Soloist
 src/lib/spotify.ts        Spotify search, host OAuth, token refresh, player control
 src/lib/auth.ts           Better-Auth config, guild gate, first-admin bootstrap
 src/app/api/**            REST endpoints (queue, votes, search, admin)

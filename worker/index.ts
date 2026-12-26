@@ -39,9 +39,13 @@ import { nextPollDelay } from "../src/lib/poll-delay";
 import { prisma } from "../src/lib/prisma";
 import { getNowPlaying, getUpNext, publishState, setNowPlaying } from "../src/lib/queue";
 import { redis } from "../src/lib/redis";
-import { getCurrentlyPlaying, SpotifyError, type PlayerSnapshot } from "../src/lib/spotify";
+import { getCurrentlyPlaying, usingSoloist } from "../src/lib/player";
+import { SpotifyError, type PlayerSnapshot } from "../src/lib/spotify";
+import { getSpeaker } from "../src/lib/speaker";
 import type { EventConfig } from "../src/lib/types";
 
+/** With Soloist, "polling" only reads Redis, so it's free to look often. */
+const SOLOIST_POLL_MS = 3000;
 const POLL_MS = Number(process.env.WORKER_POLL_MS ?? 10_000);
 const LOCK_MS = Number(process.env.WORKER_LOCK_MS ?? 15000);
 /** Start the next track when this little of the current one is left. */
@@ -56,8 +60,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Local state that makes an early poll worthwhile: a track change or skip, or a first queued song. */
 async function wakeSignal() {
   const k = keys();
-  const [current, upNext, settling, queued] = await Promise.all([redis.get(k.current), redis.get(k.upNext), isSettling(), hasQueuedTrack()]);
-  return JSON.stringify([current, upNext, settling, queued]);
+  const [current, upNext, settling, queued, speaker] = await Promise.all([redis.get(k.current), redis.get(k.upNext), isSettling(), hasQueuedTrack(), getSpeaker()]);
+  return JSON.stringify([current, upNext, settling, queued, !!speaker, speaker?.player?.uri, speaker?.player?.isPlaying]);
 }
 
 /** Waits `ms`, or until the web app changes something (checks Redis, not Spotify). */
@@ -67,6 +71,16 @@ async function waitForNextPoll(ms: number) {
   while (running && Date.now() < until) {
     await sleep(Math.min(1000, Math.max(0, until - Date.now())));
     if (Date.now() < until && (await wakeSignal()) !== before) return;
+  }
+}
+
+/** Waits out an error or rate limit, but not once Soloist can take over from the Web API. */
+async function waitAfterError(ms: number) {
+  const until = Date.now() + ms;
+  const hadSoloist = await usingSoloist().catch(() => false);
+  while (running && Date.now() < until) {
+    await sleep(Math.min(1000, Math.max(0, until - Date.now())));
+    if (!hadSoloist && (await usingSoloist().catch(() => false))) return;
   }
 }
 
@@ -220,7 +234,8 @@ async function tick(): Promise<number> {
 
   last = player ? { uri: player.uri, remainingMs: remaining, progressMs: player.progressMs } : null;
 
-  return nextPollDelay({
+  const soloist = await usingSoloist();
+  const delay = nextPollDelay({
     player: player && { isPlaying: player.isPlaying, remainingMs: remaining },
     settling,
     queuedOnSpotify: !!upNext?.queuedOnSpotify,
@@ -229,6 +244,7 @@ async function tick(): Promise<number> {
     lockMs: LOCK_MS,
     endMs: END_MS,
   });
+  return soloist ? Math.min(delay, SOLOIST_POLL_MS) : delay;
 }
 
 async function main() {
@@ -264,7 +280,7 @@ async function main() {
     }
     // After an error (including a rate limit) wait the full time.
     if (ok) await waitForNextPoll(delay).catch(() => sleep(1000));
-    else await sleep(delay);
+    else await waitAfterError(delay);
   }
 }
 

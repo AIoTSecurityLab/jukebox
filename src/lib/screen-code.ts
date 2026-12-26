@@ -1,6 +1,7 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { keys } from "./keys";
 import { redis } from "./redis";
+import { getSecret, isSecret, rotateSecret, safeEqual } from "./secret-key";
 
 /**
  * Rotating code shown on the venue screen. Song requests must include it, so
@@ -15,32 +16,10 @@ export const CODE_PERIOD_MS = 30_000;
 const MAX_ATTEMPTS = 5;
 const ATTEMPT_WINDOW_SEC = 60;
 
-const newKey = () => randomBytes(24).toString("base64url");
-
-export async function getScreenKey(): Promise<string> {
-  const key = keys().screenKey;
-  const existing = await redis.get(key);
-  if (existing) return existing;
-  // NX + re-read, so concurrent first calls agree on one key.
-  await redis.set(key, newKey(), "NX");
-  return (await redis.get(key))!;
-}
-
+export const getScreenKey = () => getSecret(keys().screenKey);
 /** Invalidates every paired screen and the current code. */
-export async function rotateScreenKey(): Promise<string> {
-  const value = newKey();
-  await redis.set(keys().screenKey, value);
-  return value;
-}
-
-function safeEqual(a: string, b: string) {
-  const digest = (s: string) => createHash("sha256").update(s).digest();
-  return timingSafeEqual(digest(a), digest(b));
-}
-
-export async function isScreenKey(candidate: string | null): Promise<boolean> {
-  return !!candidate && safeEqual(candidate, await getScreenKey());
-}
+export const rotateScreenKey = () => rotateSecret(keys().screenKey);
+export const isScreenKey = (candidate: string | null) => isSecret(keys().screenKey, candidate);
 
 function codeFor(screenKey: string, period: number) {
   const n = createHmac("sha256", screenKey).update(String(period)).digest().readUInt32BE(0);

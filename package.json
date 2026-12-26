@@ -7,6 +7,7 @@
     "dev:worker": "tsx watch --env-file-if-exists=.env worker/index.ts",
     "build": "prisma generate && next build",
     "start": "cross-env NODE_ENV=production tsx --env-file-if-exists=.env server.ts",
+    "speaker": "tsx --env-file-if-exists=.env.speaker speaker/index.ts",
     "worker": "tsx --env-file-if-exists=.env worker/index.ts",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",

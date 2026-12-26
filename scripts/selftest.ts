@@ -30,6 +30,7 @@ async function main() {
     skipVotePercent: 30,
     fallbackPlaylist: null,
     blockedTerms: [],
+    playbackMode: "api",
     requireScreenCode: true,
     hideAdminsFromLeaderboard: false,
     leaderboardResetAt: null,

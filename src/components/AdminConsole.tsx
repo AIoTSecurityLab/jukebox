@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import type { AppUser } from "@/lib/session";
-import type { AdminActionItem, EventConfig, Leaderboard } from "@/lib/types";
+import type { AdminActionItem, EventConfig, Leaderboard, PlaybackMode } from "@/lib/types";
 import { Avatar } from "./Avatar";
 import { ConfirmButton } from "./ConfirmButton";
 import { api, formatCountdown } from "./format";
@@ -109,6 +109,7 @@ export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNo
           <SettingsForm onMessage={message} />
           <div className="min-w-0 space-y-6">
             <SpotifyPanel onMessage={message} />
+            <PlaybackPanel onMessage={message} />
             <ScreenPanel onMessage={message} />
             <LeaderboardPanel leaderboard={state?.leaderboard ?? null} />
             <ResetPanel onMessage={message} onDone={loadUsers} />
@@ -336,7 +337,8 @@ function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
     setSaving(true);
     const r = await api<EventConfig & { error?: string }>("/api/admin/event", {
       method: "PATCH",
-      body: JSON.stringify({ ...cfg, fallbackPlaylist: cfg?.fallbackPlaylist ?? "", blockedTerms: blockedText }),
+      // The playback method has its own switch; don't overwrite it with a stale value.
+      body: JSON.stringify({ ...cfg, playbackMode: undefined, fallbackPlaylist: cfg?.fallbackPlaylist ?? "", blockedTerms: blockedText }),
     });
     setSaving(false);
     if (r.ok) {
@@ -502,6 +504,113 @@ function SpotifyPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
           <a href="/api/spotify/connect" className="inline-block rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-300">
             Connect Spotify
           </a>
+        </>
+      )}
+    </section>
+  );
+}
+
+interface SpeakerStatus {
+  mode: PlaybackMode;
+  connected: boolean;
+  deviceName: string | null;
+  server: string;
+  key: string;
+}
+
+/** Switches playback between the Spotify Web API and Soloist on the speaker PC. */
+function PlaybackPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
+  const [status, setStatus] = useState<SpeakerStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api<SpeakerStatus>("/api/admin/speaker").then((r) => r.ok && setStatus(r.data)).catch(() => {}), []);
+  useEffect(() => {
+    load();
+    const id = setInterval(load, 5000);
+    return () => clearInterval(id);
+  }, [load]);
+
+  async function choose(mode: PlaybackMode) {
+    setBusy(true);
+    const r = await api<{ error?: string }>("/api/admin/event", { method: "PATCH", body: JSON.stringify({ playbackMode: mode }) });
+    await load();
+    setBusy(false);
+    onMessage(r.ok ? { kind: "ok", text: mode === "soloist" ? "Using Soloist when it's connected" : "Using the Spotify Web API" } : { kind: "error", text: r.data.error ?? "Couldn't switch" });
+  }
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+      <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Playback</h2>
+      {status === null ? (
+        <p className="text-sm text-zinc-500">Loading…</p>
+      ) : (
+        <>
+          <div className="flex gap-1 rounded-lg bg-white/5 p-1 text-xs" role="group" aria-label="Playback method">
+            {(
+              [
+                ["api", "Spotify Web API"],
+                ["soloist", "Soloist"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                disabled={busy}
+                aria-pressed={status.mode === mode}
+                onClick={() => status.mode !== mode && choose(mode)}
+                className={`flex-1 rounded-md px-2 py-1.5 font-medium transition ${status.mode === mode ? "bg-amber-400 text-black" : "text-zinc-400 hover:text-white"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {status.mode === "api" ? (
+            <p className="text-sm text-zinc-400">Controls whichever device the host account is playing on. Supports crossfade, but uses up Spotify&apos;s request limit.</p>
+          ) : (
+            <>
+              <p className="text-sm text-zinc-400">Controls Spotify Soloist on the speaker PC, without using up Spotify&apos;s request limit. No crossfade. Song search still uses the Web API.</p>
+              <p className={`rounded-lg border px-3 py-2 text-xs ${status.connected ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200" : "border-amber-400/30 bg-amber-400/10 text-amber-200"}`}>
+                {status.connected ? `Speaker PC connected: ${status.deviceName}` : "Speaker PC not connected. Using the Web API until it is."}
+              </p>
+              <details className="text-sm text-zinc-400" open={!status.connected}>
+                <summary className="cursor-pointer text-zinc-200">Set up the speaker PC</summary>
+                <ol className="mt-2 list-decimal space-y-2 pl-5">
+                  <li>
+                    Start Soloist: <code className="font-mono text-xs text-zinc-200">.\soloist.exe --device-name &quot;Jukebox&quot; --ws 127.0.0.1:9090</code>
+                  </li>
+                  <li>In the jukebox folder, save the settings below as <code className="font-mono text-xs text-zinc-200">.env.speaker</code></li>
+                  <li>
+                    Run <code className="font-mono text-xs text-zinc-200">npm run speaker</code> and leave both running.
+                  </li>
+                </ol>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(`JUKEBOX_SERVER=${status.server}\nSPEAKER_KEY=${status.key}\n`);
+                        onMessage({ kind: "ok", text: "Settings copied. Keep them private." });
+                      } catch {
+                        onMessage({ kind: "error", text: "Couldn't copy. Open this page over https and try again." });
+                      }
+                    }}
+                    className="rounded-lg border border-white/10 px-3 py-1.5 text-zinc-200 hover:bg-white/10"
+                  >
+                    Copy settings
+                  </button>
+                  <ConfirmButton
+                    confirmLabel="Disconnect speaker PC?"
+                    onConfirm={async () => {
+                      const r = await api<SpeakerStatus & { error?: string }>("/api/admin/speaker", { method: "POST" });
+                      if (r.ok) setStatus(r.data);
+                      onMessage(r.ok ? { kind: "ok", text: "New key created. Copy the settings again." } : { kind: "error", text: r.data.error ?? "Couldn't create a new key" });
+                    }}
+                  >
+                    New key
+                  </ConfirmButton>
+                </div>
+              </details>
+            </>
+          )}
         </>
       )}
     </section>

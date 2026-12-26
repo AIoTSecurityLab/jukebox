@@ -8,11 +8,13 @@ import next from "next";
 import { Server } from "socket.io";
 import { auth } from "./src/lib/auth";
 import { env } from "./src/lib/env";
-import { BUS_CHANNEL, keys } from "./src/lib/keys";
+import { BUS_CHANNEL, keys, SPEAKER_CHANNEL } from "./src/lib/keys";
 import { prisma } from "./src/lib/prisma";
 import { getSnapshot } from "./src/lib/queue";
 import { createSubscriber, redis } from "./src/lib/redis";
-import type { BusMessage } from "./src/lib/types";
+import { isSecret } from "./src/lib/secret-key";
+import { HELPER_TIMEOUT_MS, replyToSpeakerCommand, saveSpeakerReport } from "./src/lib/speaker";
+import type { BusMessage, SpeakerCommand, SpeakerReply } from "./src/lib/types";
 
 const port = parseInt(process.env.PORT || "3000", 10);
 // Not HOSTNAME: Docker sets that to the container id.
@@ -98,9 +100,44 @@ async function main() {
     }
   });
 
+  // The speaker PC's helper (speaker/index.ts). Only the newest one is used.
+  const speakers = io.of("/speaker");
+  speakers.use((socket, nextFn) => {
+    isSecret(keys().speakerKey, socket.handshake.auth.key).then(
+      (ok) => nextFn(ok ? undefined : new Error("bad_key")),
+      () => nextFn(new Error("unavailable")),
+    );
+  });
+  speakers.on("connection", (socket) => {
+    console.log("[speaker] helper connected");
+    for (const other of speakers.sockets.values()) if (other.id !== socket.id) other.disconnect();
+    socket.on("report", (report: unknown) => {
+      if (socket.connected) saveSpeakerReport(report).catch((err) => console.error("[speaker] could not save report", err));
+    });
+    socket.on("disconnect", () => console.log("[speaker] helper disconnected"));
+  });
+
+  async function forwardToSpeaker(raw: string) {
+    const { id, command } = JSON.parse(raw) as { id: string; command: SpeakerCommand };
+    const socket = [...speakers.sockets.values()].at(-1);
+    let reply: SpeakerReply = { ok: false, error: "not connected" };
+    if (socket) {
+      try {
+        reply = await socket.timeout(HELPER_TIMEOUT_MS).emitWithAck("command", command);
+      } catch {
+        reply = { ok: false, error: "no answer" };
+      }
+    }
+    await replyToSpeakerCommand(id, reply);
+  }
+
   const sub = createSubscriber();
-  await sub.subscribe(BUS_CHANNEL);
-  sub.on("message", (_channel, raw) => {
+  await sub.subscribe(BUS_CHANNEL, SPEAKER_CHANNEL);
+  sub.on("message", (channel, raw) => {
+    if (channel === SPEAKER_CHANNEL) {
+      forwardToSpeaker(raw).catch((err) => console.error("[speaker] command failed", err));
+      return;
+    }
     let msg: BusMessage;
     try {
       msg = JSON.parse(raw);
@@ -128,6 +165,10 @@ async function main() {
         break;
       case "log":
         io.to("admins").emit("log:changed");
+        break;
+      case "speaker_kick":
+        speakers.disconnectSockets(true);
+        redis.del(keys().speakerReport).catch(() => {});
         break;
     }
   });

@@ -83,6 +83,8 @@ export interface JukeboxState {
   leaderboard: Leaderboard | null;
 }
 
+export type PlaybackMode = "api" | "soloist";
+
 export interface EventConfig {
   id: string;
   name: string;
@@ -96,6 +98,8 @@ export interface EventConfig {
   skipVotePercent: number;
   fallbackPlaylist: string | null;
   blockedTerms: string[];
+  /** How playback is controlled; "soloist" falls back to the Web API while the speaker PC is away. */
+  playbackMode: PlaybackMode;
   /** Song requests need the rotating code shown on the venue screen (admins exempt). */
   requireScreenCode: boolean;
   hideAdminsFromLeaderboard: boolean;
@@ -148,10 +152,33 @@ export interface ScreenCodeStatus {
   current: { code: string; expiresInMs: number; periodMs: number } | null;
 }
 
+/** Sent by the speaker PC helper whenever something changes, and every few seconds. */
+export interface SpeakerReport {
+  /** Soloist is running and paired with a Spotify account. */
+  ready: boolean;
+  deviceName: string;
+  player: {
+    uri: string;
+    title: string;
+    artist: string;
+    art: string | null;
+    durationMs: number;
+    progressMs: number;
+    isPlaying: boolean;
+    /** False while paused or buffering: the position isn't moving. */
+    advancing: boolean;
+    contextUri: string | null;
+  } | null;
+}
+
+export type SpeakerCommand = { type: "play" | "play_context" | "queue"; uri: string } | { type: "resume" | "pause" | "next" };
+export type SpeakerReply = { ok: true } | { ok: false; error: string };
+
 export type BusMessage =
   | { type: "state"; state: JukeboxState }
   | { type: "now"; now: NowPlaying | null }
   | { type: "kick"; userId: string }
   | { type: "users"; userId?: string; all?: boolean }
   | { type: "history" }
-  | { type: "log" };
+  | { type: "log" }
+  | { type: "speaker_kick" };
