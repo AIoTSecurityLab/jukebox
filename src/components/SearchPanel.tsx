@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RateLimitStatus, SearchResult, UnavailableReason } from "@/lib/types";
 import { AlbumArt } from "./Avatar";
+import { CodeDialog } from "./CodeDialog";
 import { api, formatCountdown, formatDuration } from "./format";
 import { useTicker } from "./useJukebox";
 
@@ -38,6 +39,8 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil
   const [loading, setLoading] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
   const [target, setTarget] = useState<"admin" | "user">("admin");
+  /** Song waiting for the venue-screen code (the server asks for it when it's needed). */
+  const [codeFor, setCodeFor] = useState<{ track: SearchResult; error: string | null } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   /** While Spotify is rate limiting us, don't send searches (it only extends the limit). */
   const busyUntilRef = useRef(0);
@@ -95,13 +98,18 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil
   const timeoutMs = !isAdmin && timeoutUntil && t ? timeoutUntil - t : 0;
   const timedOut = timeoutMs > 0;
 
-  async function add(track: SearchResult) {
+  async function add(track: SearchResult, code?: string) {
     setAdding(track.id);
-    const res = await api<{ error?: string; limits?: RateLimitStatus; target?: string }>("/api/queue", {
+    const res = await api<{ error?: string; reason?: string; limits?: RateLimitStatus; target?: string }>("/api/queue", {
       method: "POST",
-      body: JSON.stringify({ trackId: track.id, target: isAdmin ? target : undefined }),
+      body: JSON.stringify({ trackId: track.id, target: isAdmin ? target : undefined, code }),
     });
     setAdding(null);
+    if (res.data.reason?.startsWith("code_")) {
+      setCodeFor({ track, error: code ? (res.data.error ?? "Wrong code") : null });
+      return;
+    }
+    setCodeFor(null);
     if (res.data.limits) onLimits(res.data.limits);
     if (res.ok) {
       // Badges are now out of date (this track is queued, the user's count changed).
@@ -191,6 +199,15 @@ export function SearchPanel({ isAdmin, limits, onLimits, onMessage, timeoutUntil
         </ul>
       )}
       {active && notice && !timedOut && <p className="text-xs text-amber-300">{notice}</p>}
+      {codeFor && (
+        <CodeDialog
+          songTitle={codeFor.track.title}
+          error={codeFor.error}
+          busy={adding !== null}
+          onSubmit={(code) => add(codeFor.track, code)}
+          onClose={() => setCodeFor(null)}
+        />
+      )}
     </section>
   );
 }

@@ -96,6 +96,8 @@ export interface EventConfig {
   skipVotePercent: number;
   fallbackPlaylist: string | null;
   blockedTerms: string[];
+  /** Song requests need the rotating code shown on the venue screen (admins exempt). */
+  requireScreenCode: boolean;
   hideAdminsFromLeaderboard: boolean;
   /** Epoch ms; the leaderboard only counts plays after this. */
   leaderboardResetAt: number | null;
@@ -138,6 +140,12 @@ export interface RateLimitStatus {
   /** Epoch ms when the next slot frees up (null if a slot is free now). */
   nextSlotAt: number | null;
   exempt: boolean;
+}
+
+export interface ScreenCodeStatus {
+  enabled: boolean;
+  /** null when codes are off or this browser isn't a paired venue screen. */
+  current: { code: string; expiresInMs: number; periodMs: number } | null;
 }
 
 export type BusMessage =

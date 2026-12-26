@@ -3,6 +3,7 @@ import { blockedTermIn, getEventConfig } from "@/lib/event-config";
 import { formatMinutes } from "@/lib/format-time";
 import { prisma } from "@/lib/prisma";
 import { addTrack, getRateLimitStatus, getSnapshot, publishState } from "@/lib/queue";
+import { checkScreenCode } from "@/lib/screen-code";
 import { jsonError, requireUser } from "@/lib/session";
 import { getTrack, SpotifyError } from "@/lib/spotify";
 
@@ -13,12 +14,12 @@ export async function GET(req: Request) {
   return Response.json(await getSnapshot());
 }
 
-/** Request a track. Body: { trackId, target?: "admin" | "user" } */
+/** Request a track. Body: { trackId, target?: "admin" | "user", code? } */
 export async function POST(req: Request) {
   const user = await requireUser(req);
   if (user instanceof Response) return user;
 
-  const body = (await req.json().catch(() => ({}))) as { trackId?: string; target?: string };
+  const body = (await req.json().catch(() => ({}))) as { trackId?: string; target?: string; code?: string };
   if (!body.trackId) return jsonError(400, "trackId is required");
 
   const isAdmin = user.role === "admin";
@@ -29,6 +30,17 @@ export async function POST(req: Request) {
   const target = isAdmin && body.target !== "user" ? "admin" : "user";
 
   const config = await getEventConfig();
+  if (config.requireScreenCode && !isAdmin) {
+    const check = await checkScreenCode(user.id, body.code);
+    if (!check.ok) {
+      const messages = {
+        code_required: "Enter the code shown on the venue screen",
+        code_invalid: "That code is wrong or has expired. Check the screen for the current one.",
+        code_locked: `Too many tries. Wait ${check.retryAfterSec}s, then enter the current code.`,
+      } as const;
+      return jsonError(check.reason === "code_locked" ? 429 : 403, messages[check.reason], { reason: check.reason, retryAfterSec: check.retryAfterSec });
+    }
+  }
   let track;
   try {
     track = await getTrack(body.trackId);

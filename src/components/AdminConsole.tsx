@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { AppUser } from "@/lib/session";
 import type { AdminActionItem, EventConfig, Leaderboard } from "@/lib/types";
 import { Avatar } from "./Avatar";
+import { ConfirmButton } from "./ConfirmButton";
 import { api } from "./format";
 import { Header } from "./Header";
 import { NowPlayingCard } from "./NowPlayingCard";
@@ -107,6 +108,7 @@ export function AdminConsole({ user, spotifyNotice }: { user: AppUser; spotifyNo
           <SettingsForm onMessage={message} />
           <div className="min-w-0 space-y-6">
             <SpotifyPanel onMessage={message} />
+            <ScreenPanel onMessage={message} />
             <LeaderboardPanel leaderboard={state?.leaderboard ?? null} />
             <ResetPanel onMessage={message} onDone={loadUsers} />
           </div>
@@ -365,6 +367,19 @@ function SettingsForm({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
         <span className="text-sm text-zinc-200">Allow explicit tracks</span>
       </label>
 
+      <label className="flex items-start gap-3">
+        <input
+          type="checkbox"
+          checked={cfg.requireScreenCode}
+          onChange={(e) => setCfg({ ...cfg, requireScreenCode: e.target.checked })}
+          className="mt-0.5 h-4 w-4 accent-amber-400"
+        />
+        <span>
+          <span className="block text-sm text-zinc-200">Require the code on the venue screen</span>
+          <span className="block text-xs text-zinc-500">Attendees type the rotating code from the screen for every song. Admins don&apos;t need it.</span>
+        </span>
+      </label>
+
       <h2 className="pt-2 text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Crowd &amp; fairness</h2>
       <div className="grid grid-cols-2 gap-4">
         {num("maxQueuedPerUser", "Songs waiting per user", "How many songs one person can have in the queue at once. 0 = no limit.", "songs", 0)}
@@ -459,6 +474,57 @@ function SpotifyPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; te
             Connect Spotify
           </a>
         </>
+      )}
+    </section>
+  );
+}
+
+/** Private link that lets the venue's browser show the rotating song code. */
+function ScreenPanel({ onMessage }: { onMessage: (m: { kind: "ok" | "error"; text: string }) => void }) {
+  const [key, setKey] = useState<string | null>(null);
+  useEffect(() => {
+    api<{ key: string }>("/api/admin/screen").then((r) => r.ok && setKey(r.data.key));
+  }, []);
+  const path = `/screen#key=${key}`;
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+      <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Venue screen</h2>
+      <p className="text-sm text-zinc-400">
+        Open this link once in the projector&apos;s browser to show the song code there. Keep it private: anyone with the link can see the code from anywhere.
+      </p>
+      {key === null ? (
+        <p className="text-sm text-zinc-500">Loading…</p>
+      ) : (
+        <div className="flex flex-wrap gap-2 text-sm">
+          <a href={path} target="_blank" rel="noreferrer" className="rounded-lg bg-amber-400 px-3 py-1.5 font-semibold text-black hover:bg-amber-300">
+            Open screen
+          </a>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(window.location.origin + path);
+                onMessage({ kind: "ok", text: "Screen link copied" });
+              } catch {
+                onMessage({ kind: "error", text: "Couldn't copy. Use Open screen instead." });
+              }
+            }}
+            className="rounded-lg border border-white/10 px-3 py-1.5 text-zinc-200 hover:bg-white/10"
+          >
+            Copy link
+          </button>
+          <ConfirmButton
+            confirmLabel="Disconnect old screens?"
+            onConfirm={async () => {
+              const r = await api<{ key: string; error?: string }>("/api/admin/screen", { method: "POST" });
+              if (r.ok) setKey(r.data.key);
+              onMessage(r.ok ? { kind: "ok", text: "New link created. Open it on the venue screen." } : { kind: "error", text: r.data.error ?? "Couldn't create a new link" });
+            }}
+          >
+            New link
+          </ConfirmButton>
+        </div>
       )}
     </section>
   );

@@ -17,6 +17,7 @@ export async function getEventConfig(eventId: string = env.eventId): Promise<Eve
     skipVotePercent: e.skipVotePercent,
     fallbackPlaylist: e.fallbackPlaylist,
     blockedTerms: e.blockedTerms,
+    requireScreenCode: e.requireScreenCode,
     hideAdminsFromLeaderboard: e.hideAdminsFromLeaderboard,
     leaderboardResetAt: e.leaderboardResetAt?.getTime() ?? null,
     historyClearedAt: e.historyClearedAt?.getTime() ?? null,
@@ -59,6 +60,7 @@ export async function updateEventConfig(input: Record<string, unknown>): Promise
     data[field] = n;
   }
   if (input.allowExplicit !== undefined) data.allowExplicit = Boolean(input.allowExplicit);
+  if (input.requireScreenCode !== undefined) data.requireScreenCode = Boolean(input.requireScreenCode);
   if (input.hideAdminsFromLeaderboard !== undefined) data.hideAdminsFromLeaderboard = Boolean(input.hideAdminsFromLeaderboard);
   if (input.name !== undefined) {
     const name = String(input.name).trim();

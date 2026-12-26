@@ -30,6 +30,7 @@ async function main() {
     skipVotePercent: 30,
     fallbackPlaylist: null,
     blockedTerms: [],
+    requireScreenCode: true,
     hideAdminsFromLeaderboard: false,
     leaderboardResetAt: null,
     historyClearedAt: null,
@@ -174,6 +175,34 @@ async function main() {
     order = ms.adminQueue.map((e) => e.entryId);
     assert.equal(await moveEntry(order[0], "up"), "edge");
     pass("organizer picks reorder, and entries promote/demote between queues");
+
+    // --- Venue screen code
+    const { CODE_PERIOD_MS, checkScreenCode, getScreenCode, getScreenKey, isScreenKey, rotateScreenKey } = await import("../src/lib/screen-code");
+    const t0 = Date.now();
+    const { code } = await getScreenCode(t0);
+    assert.match(code, /^\d{6}$/);
+    const reasonOf = async (user: string, input: unknown, at: number) => {
+      const r = await checkScreenCode(user, input, at);
+      return r.ok ? "ok" : r.reason;
+    };
+    assert.equal(await reasonOf("gina", undefined, t0), "code_required");
+    assert.equal(await reasonOf("gina", code, t0), "ok");
+    assert.equal(await reasonOf("gina", code, t0 + CODE_PERIOD_MS), "ok");
+    assert.equal(await reasonOf("gina", code, t0 + 2 * CODE_PERIOD_MS), "code_invalid");
+    pass("screen code is required, survives one rotation, then expires");
+
+    const guesses = await Promise.all(Array.from({ length: 12 }, () => reasonOf("mallory", "nope", t0)));
+    assert.equal(guesses.filter((r) => r === "code_invalid").length, 5);
+    assert.equal(await reasonOf("mallory", code, t0), "code_locked");
+    assert.equal(await reasonOf("hank", code, t0), "ok");
+    pass("guessing locks that user out, even in parallel, without affecting others");
+
+    const oldKey = await getScreenKey();
+    assert.ok(await isScreenKey(oldKey));
+    await rotateScreenKey();
+    assert.ok(!(await isScreenKey(oldKey)) && !(await isScreenKey(null)));
+    assert.equal(await reasonOf("hank", code, t0), "code_invalid");
+    pass("a new screen link revokes the old key and its codes");
 
     // --- First-user admin bootstrap race
     const existingAdmins = await prisma.user.count({ where: { role: "admin" } });

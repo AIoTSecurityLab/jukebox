@@ -37,7 +37,7 @@ This starts `postgres`, `redis`, runs `migrate` (`prisma migrate deploy`) once, 
 1. Open http://127.0.0.1:3000 and **sign in with Discord first**. The first account ever created becomes `admin`.
 2. Go to **/admin → Event settings → Connect Spotify** and authorize the venue's Spotify Premium account.
 3. Open Spotify on the venue machine and press play once, so the account has an active device.
-4. Put **/screen** on the projector. It shows a QR code that attendees scan to join.
+4. In **/admin → Event settings → Venue screen**, copy the screen link and open it on the projector. It shows a QR code that attendees scan to join, and the rotating song code they need to request songs. Opening plain `/screen` works too, but doesn't show the code.
 5. Tune the queue cap (X), adds per user (N), window (T), max length and explicit filter under **Event settings**.
 
 ### Local development (without containerizing the app)
@@ -63,6 +63,7 @@ npm run selftest     # integration tests for the queue engine (real Redis + Post
 * **Per-User Rate Limiting (`N` adds per `T` seconds):** Atomic sliding-window rate limits stop individual users flooding the queue, with live cooldown timers in the UI.
 * **Discord OAuth2 Authentication:** Attendees sign in with Discord via Better-Auth, optionally gated to your hackathon's Discord server. This stops incognito multi-voting and ties every pick to a verified Discord username and avatar.
 * **Live Sync & Projector View:** Real-time WebSocket updates broadcast vote shifts, queue re-ordering and "Now Playing" metadata to phones and venue screens.
+* **Venue Screen Code:** Every song request needs a 6-digit code that rotates every 30 s on the venue screen, so people elsewhere can't add songs. The previous code is still accepted for one more rotation, and 5 wrong tries lock a user out for up to a minute. Only browsers opened with the private screen link get the code; **New link** in the admin console revokes old ones. Admins are exempt, voting doesn't need a code, and it can be turned off in Event settings.
 * **Replay Cooldown:** A song that just played can't be requested again for a configurable time (default 60 min), and neither can the song playing now or the one up next.
 * **Per-User Queue Cap:** Each person can have only a limited number of songs waiting at once (default 2), enforced atomically in Redis. Attendees can withdraw their own waiting songs.
 * **Vote-to-Skip:** Attendees can vote to skip the current song; it skips once a configurable share of the signed-in people with the app open agree (default 30%).
@@ -211,6 +212,7 @@ worker/index.ts           Playback worker
 prisma/schema.prisma      Better-Auth models + Event, PlayHistory, SpotifyHost
 src/lib/redis.ts          Redis client + atomic Lua scripts (add, vote, pop, remove)
 src/lib/queue.ts          Queue engine (scores, snapshots, rate-limit status)
+src/lib/screen-code.ts    Rotating venue-screen code + screen pairing key
 src/lib/spotify.ts        Spotify search, host OAuth, token refresh, player control
 src/lib/auth.ts           Better-Auth config, guild gate, first-admin bootstrap
 src/app/api/**            REST endpoints (queue, votes, search, admin)

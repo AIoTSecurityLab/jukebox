@@ -19,6 +19,8 @@ export function keys(eventId: string = env.eventId) {
     leaderboard: `${p}:leaderboard`, // STRING(JSON) – cached top DJs / top track
     settle: `${p}:settle`, // STRING(PX) – ignore stale player reads while it exists
     skipDone: (uri: string) => `${p}:skip_done:${uri}`, // STRING(EX) – a vote-skip already fired
+    screenKey: `${p}:screen_key`, // STRING – secret that pairs /screen and derives the song codes
+    codeAttempts: (userId: string) => `${p}:code_attempts:${userId}`, // STRING(EX) – recent song-code tries
     rateLimit: (userId: string) => `rl:${eventId}:${userId}`, // ZSET of add timestamps
   };
 }

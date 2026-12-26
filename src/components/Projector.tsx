@@ -3,6 +3,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { useSyncExternalStore } from "react";
 import { AlbumArt, Avatar } from "./Avatar";
 import { formatDuration } from "./format";
+import { ScreenCode } from "./ScreenCode";
 import { useJukebox, useProgress } from "./useJukebox";
 
 const noopSubscribe = () => () => {};
@@ -20,7 +21,7 @@ export function Projector() {
   const board = state?.leaderboard;
   const hasBoard = !!board && (board.topDjs.length > 0 || !!board.topTrack);
   // Make room for the leaderboard when there is one.
-  const upcoming = state ? [...(state.upNext ? [state.upNext] : []), ...state.adminQueue, ...state.userQueue].slice(0, hasBoard ? 4 : 6) : [];
+  const upcoming = state ? [...(state.upNext ? [state.upNext] : []), ...state.adminQueue, ...state.userQueue].slice(0, hasBoard ? 3 : 5) : [];
   const pct = now?.durationMs ? (progress / now.durationMs) * 100 : 0;
 
   return (
@@ -31,10 +32,13 @@ export function Projector() {
       )}
       <div className="relative flex items-center justify-between">
         <h1 className="text-[2.2vw] font-bold tracking-tight">📻 {state?.eventName ?? "Hackathon Jukebox"}</h1>
-        <span className={`h-3 w-3 rounded-full ${connected ? "bg-emerald-400" : "bg-red-500"}`} />
+        <div className="flex items-center gap-[1.5vw]">
+          <ScreenCode />
+          <span className={`h-3 w-3 rounded-full ${connected ? "bg-emerald-400" : "bg-red-500"}`} />
+        </div>
       </div>
 
-      <div className="relative mt-[3vw] grid flex-1 grid-cols-[1.3fr_1fr] gap-[4vw]">
+      <div className="relative mt-[2vw] grid flex-1 grid-cols-[1.3fr_1fr] gap-[4vw]">
         <section className="flex flex-col justify-center">
           {now ? (
             <>
@@ -113,7 +117,7 @@ export function Projector() {
             </div>
           )}
 
-          <div className="mt-auto flex items-end gap-[1.5vw] pt-[2vw]">
+          <div className="mt-auto flex items-end gap-[1.5vw] pt-[1vw]">
             {origin && (
               <div className="rounded-xl bg-white p-[0.8vw]">
                 <QRCodeSVG value={origin} size={512} className="!h-[10vw] !w-[10vw]" />
